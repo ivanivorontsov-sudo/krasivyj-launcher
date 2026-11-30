@@ -25,10 +25,14 @@ class LockServicePolicyTest {
         )
     }
 
-    @Test fun strictModeAddsContentChangesOnlyWhileStopScreenIsEnabled() {
+    @Test fun strictModeDoesNotSubscribeToGlobalContentChanges() {
         assertEquals(
-            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED,
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
             LockServicePolicy.eventTypes(stopEnabled = true, strictMode = true, trackForeground = false)
+        )
+        assertEquals(
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED,
+            LockServicePolicy.eventTypes(stopEnabled = true, strictMode = false, trackForeground = false)
         )
         assertEquals(
             0,

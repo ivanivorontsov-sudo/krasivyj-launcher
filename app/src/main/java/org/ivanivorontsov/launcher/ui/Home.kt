@@ -247,8 +247,22 @@ fun LauncherRoot(ui: UiState) {
                 }
             }
             // 1.4.5: tell ScrollGate while the pager moves (defers widget updates / minute tick to the end of a swipe).
-            androidx.compose.runtime.DisposableEffect(homePager) { onDispose { ScrollGate.set(false) } }
-            LaunchedEffect(homePager) { androidx.compose.runtime.snapshotFlow { homePager.isScrollInProgress }.collect { ScrollGate.set(it) } }
+            androidx.compose.runtime.DisposableEffect(homePager) {
+                onDispose {
+                    ScrollGate.set(false)
+                    org.ivanivorontsov.launcher.JankMonitor.end("Перелистывание")
+                }
+            }
+            LaunchedEffect(homePager) {
+                androidx.compose.runtime.snapshotFlow { homePager.isScrollInProgress }.collect { scrolling ->
+                    ScrollGate.set(scrolling)
+                    if (scrolling) {
+                        org.ivanivorontsov.launcher.JankMonitor.begin("Перелистывание", maxDurationMs = 8_000L)
+                    } else {
+                        org.ivanivorontsov.launcher.JankMonitor.end("Перелистывание")
+                    }
+                }
+            }
             // Turning «Сегодня» on/off shifts page indices: stay on the first home page.
             val tState = androidx.compose.runtime.rememberUpdatedState(t)
             LaunchedEffect(t) { if (spec.layout != HomeLayout.TILES && homePager.currentPage < t) homePager.scrollToPage(t) else if (spec.layout != HomeLayout.TILES && homePager.currentPage >= homePager.pageCount) homePager.scrollToPage(t) }

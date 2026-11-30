@@ -237,27 +237,49 @@ object Device {
     @Suppress("DEPRECATION")
     fun applyRefreshRate(window: Window, high: Boolean) {
         val decor = window.decorView
+        val display = decor.display ?: windowManagerDisplay(window)
 
         if (Build.VERSION.SDK_INT >= 35) {
-            val requested = if (high) {
-                View.REQUESTED_FRAME_RATE_CATEGORY_HIGH.toFloat()
-            } else {
-                View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE.toFloat()
+            // The HIGH category is only a qualitative vote. When the user explicitly enables
+            // high refresh, request the actual highest mode supported at the current resolution
+            // (e.g. 144 Hz on realme 15 5G) on the ComposeView that draws the launcher.
+            val desiredRate = if (high && display != null) bestMode(display)?.rate ?: 0f else 0f
+            val requested = when {
+                !high -> View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE.toFloat()
+                desiredRate > 1f -> desiredRate
+                else -> View.REQUESTED_FRAME_RATE_CATEGORY_HIGH.toFloat()
             }
 
-            // Compose draws and invalidates its own ComposeView. View frame-rate requests do
-            // not propagate from DecorView into child views, so request HIGH on the actual
-            // Compose surface rather than only on the window container.
             val content = decor.findViewById<View>(android.R.id.content)
             val composeViews = content?.let { requestComposeFrameRate(it, requested) } ?: 0
             if (composeViews == 0) {
                 requestFrameRate(decor, requested)
             } else {
-                // Do not leave a second, stale preference on the parent ViewGroup.
+                // A DecorView vote does not propagate to ComposeView children.
                 requestFrameRate(decor, View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE.toFloat())
             }
 
-            // Do not turn off ARR's balancing. Touch boost remains enabled for swipe gestures.
+            // API 34+ preferredRefreshRate expresses a rate preference without pinning a
+            // Display.Mode (and therefore without tying the request to another resolution).
+            val targetRate = if (high) desiredRate else 0f
+            val lp = window.attributes
+            val needsUpdate = lp.preferredDisplayModeId != 0 ||
+                kotlin.math.abs(lp.preferredRefreshRate - targetRate) > 0.1f
+            if (needsUpdate) {
+                lp.preferredDisplayModeId = 0
+                lp.preferredRefreshRate = targetRate
+                window.attributes = lp
+                if (display != null) {
+                    logRefresh(
+                        if (high && targetRate > 1f) "prefer ${fmtHz(targetRate)} (ComposeView + window)"
+                        else "no refresh preference",
+                        display
+                    )
+                }
+            }
+
+            // Keep Android's adaptive power policy and touch boost; the explicit rate is a
+            // preference while content is drawing, not a permanent 144 Hz lock.
             runCatching {
                 if (!window.isFrameRatePowerSavingsBalanced()) {
                     window.setFrameRatePowerSavingsBalanced(true)
@@ -266,24 +288,15 @@ object Device {
                     window.setFrameRateBoostOnTouchEnabled(true)
                 }
             }
-
-            // Clear legacy fixed-mode pinning left by earlier builds.
-            val lp = window.attributes
-            if (lp.preferredDisplayModeId != 0 || lp.preferredRefreshRate != 0f) {
-                lp.preferredDisplayModeId = 0
-                lp.preferredRefreshRate = 0f
-                window.attributes = lp
-            }
             return
         }
 
-        val display = decor.display ?: windowManagerDisplay(window) ?: return
+        if (display == null) return
         val desiredRate = if (high) bestMode(display)?.rate ?: 0f else 0f
         val lp = window.attributes
         val needsUpdate = lp.preferredDisplayModeId != 0 ||
             kotlin.math.abs(lp.preferredRefreshRate - desiredRate) > 0.1f
         if (needsUpdate) {
-            // preferredRefreshRate is the intended API when only the refresh rate—not resolution/mode—matters.
             lp.preferredDisplayModeId = 0
             lp.preferredRefreshRate = desiredRate
             window.attributes = lp

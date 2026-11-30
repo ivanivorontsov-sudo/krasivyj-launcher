@@ -21,9 +21,6 @@ import org.ivanivorontsov.launcher.stop.StopGuard
 class LockService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastHome = 0L
-    private var lastScan = 0L
-    private var lastStateScan = 0L
-    private var lastStateWindow = ""
     private val ime by lazy { runCatching { getSystemService(android.view.inputmethod.InputMethodManager::class.java).inputMethodList.map { it.packageName }.toSet() }.getOrDefault(emptySet()) }
 
     override fun onServiceConnected() {
@@ -48,7 +45,6 @@ class LockService : AccessibilityService() {
             return
         }
         val stopEnabled = runCatching { StopGuard.view.value.enabled }.getOrDefault(false)
-        val strict = stopEnabled && runCatching { StopGuard.store.settings.strictMode }.getOrDefault(false)
         val config = runCatching { org.ivanivorontsov.launcher.LauncherApp.instance.store.config.value }.getOrNull()
         val trackForeground = config?.digitOverlay == true &&
             config.digitMode == org.ivanivorontsov.launcher.core.DigitMode.APP
@@ -60,7 +56,9 @@ class LockService : AccessibilityService() {
         } else {
             info.packageNames?.toSet() == packages?.toSet()
         }
-        val timeout = if (strict) STRICT_NOTIFICATION_TIMEOUT_MS else NORMAL_NOTIFICATION_TIMEOUT_MS
+        // Window-change notifications are enough for foreground interception and strict-page checks.
+        // 250 ms coalescing avoids an IPC callback for every transient focus event.
+        val timeout = NORMAL_NOTIFICATION_TIMEOUT_MS
         if (info.eventTypes == events && samePackages && info.notificationTimeout == timeout) return
 
         info.eventTypes = events
@@ -71,6 +69,9 @@ class LockService : AccessibilityService() {
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
         e ?: return
+        // Never subscribe to, or process, the high-volume global content-change stream.
+        // A window-state event is sufficient to detect foreground apps and protected Settings pages.
+        if (e.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
 
         val state = StopGuard.view.value
         val config = runCatching { org.ivanivorontsov.launcher.LauncherApp.instance.store.config.value }.getOrNull()
@@ -79,10 +80,8 @@ class LockService : AccessibilityService() {
         if (!state.enabled && !trackForeground) return
 
         val pkg = e.packageName?.toString() ?: return
-        val isState = e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-        val isContent = e.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
 
-        if (isState && pkg != "com.android.systemui" && pkg !in ime) {
+        if (pkg != "com.android.systemui" && pkg !in ime) {
             if (state.enabled) StopGuard.lastForeground = pkg
             if (trackForeground) ForegroundClock.note(pkg)
         }
@@ -101,24 +100,12 @@ class LockService : AccessibilityService() {
         }
 
         if (!StopGuard.store.settings.strictMode || pkg !in GUARDED_PKGS) return
-        if (!isState && !isContent) return
 
         val now = SystemClock.uptimeMillis()
 
         // Permission/device-admin flows are explicitly opened by the user. Do no node-tree work
         // while this grace window is active; this also allows the Device Admin confirmation page.
         if (now <= grantUntil) return
-
-        // Window-state changes are inspected once per distinct window class. Content changes are
-        // coalesced more aggressively; AccessibilityService notifications cross an expensive IPC boundary.
-        if (isContent && now - lastScan < CONTENT_SCAN_INTERVAL_MS) return
-        if (isState) {
-            val windowKey = "$pkg|${e.className ?: ""}"
-            if (windowKey == lastStateWindow && now - lastStateScan < STATE_WINDOW_RESCAN_MS) return
-            lastStateWindow = windowKey
-            lastStateScan = now
-        }
-        lastScan = now
 
         // A class-name hit needs no view-tree traversal.
         if (isSettingsDeviceAdminPage(pkg, e.className, "")) {
@@ -196,10 +183,7 @@ class LockService : AccessibilityService() {
         val isEnabled: Boolean get() = instance != null
         /** Until then (uptime) strict mode leaves the settings pages open: the user is granting a permission. */
         @Volatile var grantUntil = 0L
-        private const val CONTENT_SCAN_INTERVAL_MS = 750L
-        private const val STATE_WINDOW_RESCAN_MS = 2_000L
         private const val NORMAL_NOTIFICATION_TIMEOUT_MS = 250L
-        private const val STRICT_NOTIFICATION_TIMEOUT_MS = 500L
         private const val MAX_PAGE_NODES = 180
         private const val MAX_NODE_DEPTH = 18
         fun lock(): Boolean = Build.VERSION.SDK_INT >= 28 && instance?.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) == true
@@ -236,13 +220,13 @@ internal fun isSettingsDeviceAdminPage(packageName: String, className: CharSeque
 
 /** The least expensive accessibility event stream that still supports the enabled features. */
 internal object LockServicePolicy {
+    @Suppress("UNUSED_PARAMETER")
     fun eventTypes(stopEnabled: Boolean, strictMode: Boolean, trackForeground: Boolean): Int {
+        // Strict protection inspects the active page on each window transition.
+        // TYPE_WINDOW_CONTENT_CHANGED is intentionally never requested: it creates a global,
+        // high-frequency event stream unrelated to the user's page-swipe animation.
         if (!stopEnabled && !trackForeground) return 0
-        var events = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
-        if (stopEnabled && strictMode) {
-            events = events or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
-        }
-        return events
+        return AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
     }
 
     fun packageNames(stopEnabled: Boolean, trackForeground: Boolean): Array<String>? {

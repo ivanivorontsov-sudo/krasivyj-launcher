@@ -14,7 +14,7 @@ import androidx.metrics.performance.PerformanceMetricsState
  * history with what the launcher was doing (state labels set via [mark]). Always on in release, cheap.
  */
 object JankMonitor {
-    class Window(val label: String, val start: Long) {
+    class Window(val label: String, val start: Long, val maxDurationMs: Long) {
         var frames = 0; var janky = 0; var worstMs = 0L; var worstWhat = ""; var totalMs = 0L
         val events = StringBuilder()
     }
@@ -36,7 +36,7 @@ object JankMonitor {
         stats = JankStats.createAndTrack(activity.window) { f ->
             val w = cur ?: return@createAndTrack
             val now = SystemClock.uptimeMillis()
-            if (now - w.start > 1500) { finish(); return@createAndTrack }
+            if (now - w.start > w.maxDurationMs) { finish(); return@createAndTrack }
             val ms = f.frameDurationUiNanos / 1_000_000
             w.frames++; w.totalMs += ms
             if (f.isJank) w.janky++
@@ -45,11 +45,16 @@ object JankMonitor {
     }
 
     /** Starts a measuring window (call on resume when coming back from an app). */
-    fun begin(label: String) {
+    fun begin(label: String, maxDurationMs: Long = 1500L) {
         if (stats == null) return
         finish()
-        cur = Window(label, SystemClock.uptimeMillis())
-        mark("phase", "resume")
+        cur = Window(label, SystemClock.uptimeMillis(), maxDurationMs.coerceIn(250L, 10_000L))
+        mark("phase", label)
+    }
+
+    /** Finish a named measurement without interrupting an unrelated return-home sample. */
+    fun end(label: String) {
+        if (cur?.label == label) finish()
     }
 
     /** Records what is happening now (shown next to the longest frame) and logs it with a timestamp. */
