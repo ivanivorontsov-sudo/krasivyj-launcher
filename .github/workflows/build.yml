@@ -7,7 +7,7 @@ concurrency:
 
 on:
   push:
-    branches: [main, release/1.4.8, release/1.4.14, release/1.4.16]
+    branches: [main, release/1.4.8, release/1.4.14, release/1.4.16, release/1.4.17]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -45,6 +45,9 @@ jobs:
           elif [[ "$GITHUB_REF" == "refs/heads/release/1.4.16" ]]; then
             VERSION_NAME=1.4.16
             VERSION_CODE=1560
+          elif [[ "$GITHUB_REF" == "refs/heads/release/1.4.17" ]]; then
+            VERSION_NAME=1.4.17
+            VERSION_CODE=1570
           else
             VERSION_NAME=1.0.${GITHUB_RUN_NUMBER}-ci
             VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
@@ -82,7 +85,7 @@ jobs:
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           mkdir -p dist
-          if [[ "$GITHUB_REF" == "refs/heads/release/1.4.8" || "$GITHUB_REF" == "refs/heads/release/1.4.14" || "$GITHUB_REF" == "refs/heads/release/1.4.16" || "$GITHUB_REF" == refs/tags/v* ]]; then
+          if [[ "$GITHUB_REF" == "refs/heads/release/1.4.8" || "$GITHUB_REF" == "refs/heads/release/1.4.14" || "$GITHUB_REF" == "refs/heads/release/1.4.16" || "$GITHUB_REF" == "refs/heads/release/1.4.17" || "$GITHUB_REF" == refs/tags/v* ]]; then
             ./gradlew --stacktrace assembleFullRelease assembleNowisdomRelease assembleLightRelease
             cp app/build/outputs/apk/full/release/app-full-release.apk "dist/SuperSmart-${VERSION_NAME}-full.apk"
             cp app/build/outputs/apk/nowisdom/release/app-nowisdom-release.apk "dist/SuperSmart-${VERSION_NAME}-bez-mudrosti.apk"
@@ -157,4 +160,17 @@ jobs:
             gh release upload "$TAG" dist/*.apk dist/SHA256SUMS --clobber
           else
             gh release create "$TAG" dist/*.apk dist/SHA256SUMS --title "СуперСмарт 1.4.16" --notes "Исправлен учёт экранного времени в Стоп-экране: восстановление по системным событиям Android после сна и перезапуска. Уменьшена нагрузка строгого режима на специальные возможности, чтобы не тормозить анимации во время выдачи разрешений. Выпущены Full, без Мудрости и Лёгкий варианты." --target "$GITHUB_SHA"
+          fi
+
+      # Three sideload distributions of the adaptive-refresh/accessibility performance hotfix.
+      - name: Publish SuperSmart 1.4.17 release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/release/1.4.17'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=v1.4.17
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.apk dist/SHA256SUMS --clobber
+          else
+            gh release create "$TAG" dist/*.apk dist/SHA256SUMS --title "СуперСмарт 1.4.17" --notes "Оптимизированы анимации на устройствах с высокой частотой обновления. При выключенном Стоп-экране AccessibilityService перестаёт получать поток глобальных событий; при включении остаются только нужные типы и пакеты. Обновлён выбор частоты кадров под adaptive refresh rate Android 15/16, убраны повторные Surface-запросы и фиксация Display.Mode. Оптимизирован горячий путь эффекта «Аккордеон». Выпущены Full, без Мудрости и Лёгкий варианты." --target "$GITHUB_SHA"
           fi
