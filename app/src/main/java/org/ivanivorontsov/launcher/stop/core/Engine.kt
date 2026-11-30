@@ -25,7 +25,9 @@ data class TickInput(
     val wall: Long,             // System.currentTimeMillis()
     val zone: ZoneId,
     val autoTime: Boolean,      // Settings.Global.AUTO_TIME
-    val counting: Boolean,      // экран включён, разблокирован, на переднем плане «считаемое» приложение
+    val counting: Boolean,      // экран включён и разблокирован (fallback when Usage Access is unavailable)
+    /** Absolute unlocked-screen duration since periodStart, reconstructed from system screen/keyguard events. */
+    val absoluteUsageMs: Long? = null,
 )
 
 sealed class EngineEvent {
@@ -156,9 +158,19 @@ object Engine {
             if (hadPeriod) events += EngineEvent.PeriodReset(ps)
         }
 
-        // Учёт использования — только по монотонным часам
-        val delta = if (st.lastTickElapsed in 1..input.elapsed) (input.elapsed - st.lastTickElapsed).coerceAtMost(cfg.maxTickGapMs) else 0L
-        if (input.counting && !st.locked) st = st.copy(usedMs = st.usedMs + delta)
+        // Prefer Android's reconstructed absolute screen-time total. It survives process death,
+        // screen-off gaps and delayed ticks without guessing how long the screen was active.
+        // Keep the monotonic incremental path only as a fallback when Usage Access is not granted.
+        val delta = if (st.lastTickElapsed in 1..input.elapsed) {
+            (input.elapsed - st.lastTickElapsed).coerceAtMost(cfg.maxTickGapMs)
+        } else 0L
+        st = when {
+            input.absoluteUsageMs != null ->
+                st.copy(usedMs = input.absoluteUsageMs.coerceAtLeast(0L))
+            input.counting && !st.locked ->
+                st.copy(usedMs = st.usedMs + delta)
+            else -> st
+        }
         st = st.copy(lastTickElapsed = input.elapsed)
 
         // Лимит
