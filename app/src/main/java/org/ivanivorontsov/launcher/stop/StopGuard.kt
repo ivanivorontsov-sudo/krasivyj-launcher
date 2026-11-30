@@ -26,6 +26,8 @@ import org.ivanivorontsov.launcher.stop.core.HistoryEntry
 import org.ivanivorontsov.launcher.stop.core.Settings
 import org.ivanivorontsov.launcher.stop.core.TickInput
 import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /** What the launcher needs to know about «Стоп-экран» right now. */
 data class StopView(
@@ -58,27 +60,85 @@ object StopGuard {
     val intercepted: SharedFlow<String> = _intercepted
     @Volatile var lastForeground: String? = null
     const val TICK_MS = 10_000L
+    private const val USAGE_REFRESH_MS = 15_000L
+    private val usageRefreshRunning = AtomicBoolean(false)
+    private val lastUsageRefresh = AtomicLong(0L)
+    @Volatile private var cachedUsageMs: Long? = null
+    @Volatile private var cachedUsagePeriodStart: Long = 0L
 
     fun init(context: Context) {
         ctx = context.applicationContext
         store = StopStore(ctx)
         val f = IntentFilter().apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_USER_PRESENT); addAction(Intent.ACTION_TIME_CHANGED); addAction(Intent.ACTION_TIMEZONE_CHANGED) }
         androidx.core.content.ContextCompat.registerReceiver(ctx, object : BroadcastReceiver() {
-            override fun onReceive(c: Context, i: Intent) { tick(); if (i.action != Intent.ACTION_SCREEN_OFF) schedule() }
+            override fun onReceive(c: Context, i: Intent) {
+                val action = i.action
+                val forceRefresh = action == Intent.ACTION_SCREEN_ON ||
+                    action == Intent.ACTION_SCREEN_OFF || action == Intent.ACTION_USER_PRESENT
+                tick(forceUsageRefresh = forceRefresh)
+                if (action != Intent.ACTION_SCREEN_OFF) schedule()
+            }
         }, f, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         io.launch { LauncherApp.instance.apps.apps.collect { publish() } }
-        tick(); schedule()
+        tick(forceUsageRefresh = true); schedule()
     }
 
     private val loop = Runnable { tick(); schedule() }
     private fun schedule() {
         h.removeCallbacks(loop)
         val s = store.settings
-        if (store.enabled && (s.limitEnabled || s.scheduleEnabled) && ctx.getSystemService(PowerManager::class.java).isInteractive) h.postDelayed(loop, TICK_MS)
+        // Poll while the screen is active to enforce the configured limit promptly.
+        // Screen-off duration is reconstructed from Android's event history on the next wake/unlock.
+        if (store.enabled && (s.limitEnabled || s.scheduleEnabled) &&
+            ctx.getSystemService(PowerManager::class.java).isInteractive
+        ) h.postDelayed(loop, TICK_MS)
+    }
+
+    /**
+     * Query Android's aggregate screen/keyguard events off the main thread. This survives a
+     * suspended or killed launcher process and avoids counting the screen-off interval as usage.
+     */
+    private fun maybeRefreshUsage(force: Boolean) {
+        if (!ScreenUsageTracker.hasAccess(ctx)) {
+            cachedUsageMs = null
+            cachedUsagePeriodStart = 0L
+            return
+        }
+
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (!force && nowElapsed - lastUsageRefresh.get() < USAGE_REFRESH_MS) return
+        if (!usageRefreshRunning.compareAndSet(false, true)) return
+
+        val periodStart = store.state.periodStart
+        if (periodStart <= 0L) {
+            usageRefreshRunning.set(false)
+            return
+        }
+        val endWall = System.currentTimeMillis()
+        val fallbackInteractive = ctx.getSystemService(PowerManager::class.java).isInteractive
+        val fallbackLocked = ctx.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        lastUsageRefresh.set(nowElapsed)
+
+        io.launch {
+            val value = ScreenUsageTracker.readUnlockedScreenMs(
+                context = ctx,
+                begin = periodStart,
+                end = endWall,
+                fallbackInteractive = fallbackInteractive,
+                fallbackKeyguardLocked = fallbackLocked
+            )
+            if (value != null && store.state.periodStart == periodStart) {
+                cachedUsageMs = value
+                cachedUsagePeriodStart = periodStart
+            }
+            usageRefreshRunning.set(false)
+            // Publish the exact system total immediately when the async query completes.
+            if (value != null) h.post { tick() }
+        }
     }
 
     @Synchronized
-    fun tick() {
+    fun tick(forceUsageRefresh: Boolean = false) {
         if (!::store.isInitialized) return
         if (!store.enabled) { publish(); return }
         val s = store.settings
@@ -86,9 +146,29 @@ object StopGuard {
         val km = ctx.getSystemService(KeyguardManager::class.java)
         val fg = lastForeground
         val counting = pm.isInteractive && !km.isKeyguardLocked && !isCall(fg)
+        val previousState = store.state
+        val zone = ZoneId.systemDefault()
+        val nowWall = System.currentTimeMillis()
+        val absoluteUsage = cachedUsageMs.takeIf {
+            previousState.periodStart > 0L && cachedUsagePeriodStart == previousState.periodStart
+        }
         val autoTime = runCatching { SysSettings.Global.getInt(ctx.contentResolver, SysSettings.Global.AUTO_TIME) == 1 }.getOrDefault(true)
-        val r = Engine.step(s, store.state, TickInput(SystemClock.elapsedRealtime(), System.currentTimeMillis(), ZoneId.systemDefault(), autoTime, counting))
+        val r = Engine.step(
+            s,
+            previousState,
+            TickInput(
+                SystemClock.elapsedRealtime(), nowWall, zone, autoTime, counting,
+                absoluteUsageMs = absoluteUsage
+            )
+        )
         store.state = r.state
+        if (r.state.periodStart != previousState.periodStart) {
+            cachedUsageMs = null
+            cachedUsagePeriodStart = 0L
+            maybeRefreshUsage(force = true)
+        } else {
+            maybeRefreshUsage(force = forceUsageRefresh)
+        }
         for (e in r.events) when (e) {
             is EngineEvent.Locked -> store.log(HistoryEntry.LOCK, if (e.reason == Engine.REASON_SCHEDULE) "Пауза по расписанию" else "Лимит исчерпан (${fmt(r.state.usedMs)})")
             is EngineEvent.Unlocked -> store.log(HistoryEntry.EXIT, "Пауза закончилась")
