@@ -55,7 +55,11 @@ class LockService : AccessibilityService() {
         val events = LockServicePolicy.eventTypes(stopEnabled, strict, trackForeground)
         val packages = LockServicePolicy.packageNames(stopEnabled, trackForeground)
         val info = runCatching { serviceInfo }.getOrNull() ?: return
-        val samePackages = info.packageNames?.toSet() == packages?.toSet()
+        val samePackages = if (events == 0) {
+            info.packageNames.isNullOrEmpty()
+        } else {
+            info.packageNames?.toSet() == packages?.toSet()
+        }
         val timeout = if (strict) STRICT_NOTIFICATION_TIMEOUT_MS else NORMAL_NOTIFICATION_TIMEOUT_MS
         if (info.eventTypes == events && samePackages && info.notificationTimeout == timeout) return
 
