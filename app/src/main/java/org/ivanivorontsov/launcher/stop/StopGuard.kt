@@ -148,7 +148,6 @@ object StopGuard {
         val s = store.settings
         val pm = ctx.getSystemService(PowerManager::class.java)
         val km = ctx.getSystemService(KeyguardManager::class.java)
-        val fg = lastForeground
         // This is a device screen-time counter, not an app-foreground timer:
         // every unlocked, interactive interval counts, including the dialer/call UI.
         val counting = pm.isInteractive && !km.isKeyguardLocked
@@ -222,9 +221,6 @@ object StopGuard {
         runCatching { android.provider.Telephony.Sms.getDefaultSmsPackage(ctx) }.getOrNull()?.let { out += it }
         return out
     }
-
-    private fun isCall(pkg: String?) = pkg != null && (pkg == runCatching { ctx.getSystemService(android.telecom.TelecomManager::class.java)?.defaultDialerPackage }.getOrNull() ||
-        pkg in setOf("com.android.server.telecom", "com.android.incallui", "com.samsung.android.incallui", "com.android.phone"))
 
     fun isForbidden(pkg: String?): Boolean = pkg != null && pkg in _view.value.hidden
 
