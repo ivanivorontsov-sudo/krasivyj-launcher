@@ -43,7 +43,7 @@ object PageFxMath {
     fun zIndex(effect: PageEffect, o: Float): Float {
         if (isOffscreen(o)) return -100f - abs(o)
         return when (effect) {
-            PageEffect.STACK, PageEffect.DEPTH -> -o
+            PageEffect.STACK, PageEffect.DEPTH, PageEffect.ACCORDION -> -o
             else -> -abs(o)
         }
     }
