@@ -196,10 +196,14 @@ class EngineTest {
     @Test fun absoluteUsageRecoversLongGapsWithoutDoubleCounting() {
         val settings = Settings(limitMinutes = 180, warningsEnabled = false)
         val start = wall(2026, 9, 28, 10, 0)
-        var state = GuardState()
+        val periodStart = Engine.periodFor(start, zone, settings.resetMinuteOfDay).first
+        val periodEnd = Engine.periodFor(start, zone, settings.resetMinuteOfDay).second
+        var state = GuardState(periodStart = periodStart, periodEnd = periodEnd)
         val first = Engine.step(
             settings, state,
-            TickInput(1_000L, start, zone, true, true, absoluteUsageMs = 15 * 60_000L)
+            TickInput(1_000L, start, zone, true, true,
+                absoluteUsageMs = 15 * 60_000L,
+                absoluteUsagePeriodStart = periodStart)
         )
         state = first.state
         assertEquals(15 * 60_000L, state.usedMs)
@@ -209,7 +213,8 @@ class EngineTest {
         val next = Engine.step(
             settings, state,
             TickInput(4 * 3_600_000L + 1_000L, start + 4 * 3_600_000L, zone, true, true,
-                absoluteUsageMs = 95 * 60_000L)
+                absoluteUsageMs = 95 * 60_000L,
+                absoluteUsagePeriodStart = periodStart)
         )
         assertEquals(95 * 60_000L, next.state.usedMs)
     }
@@ -217,18 +222,48 @@ class EngineTest {
     @Test fun absoluteUsageKeepsUpdatingAfterDailyLimitIsReached() {
         val settings = Settings(limitMinutes = 60, warningsEnabled = false)
         val start = wall(2026, 9, 28, 10, 0)
+        val periodStart = Engine.periodFor(start, zone, settings.resetMinuteOfDay).first
+        val periodEnd = Engine.periodFor(start, zone, settings.resetMinuteOfDay).second
         val first = Engine.step(
-            settings, GuardState(),
-            TickInput(1_000L, start, zone, true, true, absoluteUsageMs = 61 * 60_000L)
+            settings, GuardState(periodStart = periodStart, periodEnd = periodEnd),
+            TickInput(1_000L, start, zone, true, true,
+                absoluteUsageMs = 61 * 60_000L,
+                absoluteUsagePeriodStart = periodStart)
         )
         assertTrue(first.state.locked)
         val next = Engine.step(
             settings, first.state,
             TickInput(61 * 60_000L + 1_000L, start + 61 * 60_000L, zone, true, true,
-                absoluteUsageMs = 70 * 60_000L)
+                absoluteUsageMs = 70 * 60_000L,
+                absoluteUsagePeriodStart = periodStart)
         )
         assertEquals(70 * 60_000L, next.state.usedMs)
         assertTrue(next.state.locked)
+    }
+
+    @Test fun staleAbsoluteUsageCannotCrossDailyReset() {
+        val settings = Settings(limitMinutes = 180, warningsEnabled = false)
+        val start = wall(2026, 9, 28, 23, 50)
+        val (oldPeriodStart, oldPeriodEnd) =
+            Engine.periodFor(start, zone, settings.resetMinuteOfDay)
+        val beforeMidnight = Engine.step(
+            settings,
+            GuardState(periodStart = oldPeriodStart, periodEnd = oldPeriodEnd),
+            TickInput(1_000L, start, zone, true, false,
+                absoluteUsageMs = 55 * 60_000L,
+                absoluteUsagePeriodStart = oldPeriodStart)
+        )
+        assertEquals(55 * 60_000L, beforeMidnight.state.usedMs)
+
+        val afterMidnight = Engine.step(
+            settings,
+            beforeMidnight.state,
+            TickInput(20 * 60_000L + 1_000L, wall(2026, 9, 29, 0, 10), zone, true, false,
+                absoluteUsageMs = 59 * 60_000L,
+                absoluteUsagePeriodStart = oldPeriodStart)
+        )
+        assertEquals(0L, afterMidnight.state.usedMs)
+        assertTrue(afterMidnight.events.any { it is EngineEvent.PeriodReset })
     }
 
 }
