@@ -171,17 +171,22 @@ object Engine {
         // Prefer Android's reconstructed absolute screen-time total. It survives process death,
         // screen-off gaps and delayed ticks without guessing how long the screen was active.
         // Keep the monotonic incremental path only as a fallback when Usage Access is not granted.
-        val delta = if (st.lastTickElapsed in 1..input.elapsed) {
+        val elapsedGap = if (st.lastTickElapsed in 1..input.elapsed) {
             (input.elapsed - st.lastTickElapsed).coerceAtMost(cfg.maxTickGapMs)
         } else 0L
+        // If a tick was delayed across the daily reset boundary, count only the part
+        // belonging to the current period.
+        val delta = elapsedGap.coerceAtMost((now - st.periodStart).coerceAtLeast(0L))
         st = when {
             input.absoluteUsageMs != null && input.absoluteUsagePeriodStart == st.periodStart ->
                 st.copy(usedMs = input.absoluteUsageMs.coerceAtLeast(0L))
-            input.counting ->
+            st.lastTickCounting ->
                 st.copy(usedMs = st.usedMs + delta)
             else -> st
         }
-        st = st.copy(lastTickElapsed = input.elapsed)
+        // input.counting describes the state at this tick; lastTickCounting belongs to
+        // the interval which just ended. This closes screen-off / lock transitions correctly.
+        st = st.copy(lastTickElapsed = input.elapsed, lastTickCounting = input.counting)
 
         // Statistics remain active when Stop Screen protection is switched off. Do not
         // apply warnings, limits, or schedule locks in that state.
