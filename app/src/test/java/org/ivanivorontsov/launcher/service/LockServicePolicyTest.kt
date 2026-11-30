@@ -14,13 +14,7 @@ class LockServicePolicyTest {
             trackForeground = false
         ))
         assertTrue(
-            LockServicePolicy.packageNames(
-                stopEnabled = false,
-                trackForeground = false,
-                blocked = setOf("com.example.blocked"),
-                guarded = LockService.GUARDED_PKGS,
-                callPackages = emptySet()
-            )!!.isEmpty()
+            LockServicePolicy.packageNames(stopEnabled = false, trackForeground = false)!!.isEmpty()
         )
     }
 
@@ -48,25 +42,13 @@ class LockServicePolicyTest {
             LockServicePolicy.eventTypes(stopEnabled = false, strictMode = false, trackForeground = true)
         )
         assertNull(
-            LockServicePolicy.packageNames(
-                stopEnabled = false,
-                trackForeground = true,
-                blocked = emptySet(),
-                guarded = emptySet(),
-                callPackages = emptySet()
-            )
+            LockServicePolicy.packageNames(stopEnabled = false, trackForeground = true)
         )
     }
 
     @Test fun stopScreenKeepsAllForegroundPackagesForPauseAndCallDetection() {
         assertNull(
-            LockServicePolicy.packageNames(
-                stopEnabled = true,
-                trackForeground = false,
-                blocked = setOf("com.example.blocked"),
-                guarded = setOf("com.android.settings"),
-                callPackages = setOf("com.android.phone")
-            )
+            LockServicePolicy.packageNames(stopEnabled = true, trackForeground = false)
         )
     }
 }
