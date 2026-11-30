@@ -57,6 +57,8 @@ object DigitOverlay {
     }
 
     private fun sync(context: Context, cfg: LauncherConfig) {
+        // Foreground package events are needed only for the optional per-app timer.
+        org.ivanivorontsov.launcher.service.LockService.refreshEventSubscription()
         if (!cfg.digitOverlay) {
             hide(context)
             return
