@@ -32,11 +32,11 @@ class EngineTest {
         sim.run(60_000L); assertEquals(11 * 60_000L, sim.st.usedMs)
     }
 
-    @Test fun capsHugeGapsBetweenTicks() {
+    @Test fun countsFullElapsedGapWhenBackgroundTicksAreDeferred() {
         val sim = Sim(Settings(), wall(2026, 9, 28, 10, 0), zone)
         sim.tick()
-        sim.elapsed += 3_600_000L; sim.wall += 3_600_000L; sim.tick(true)
-        assertEquals(EngineConfig().maxTickGapMs, sim.st.usedMs)
+        sim.elapsed += 15 * 60_000L; sim.wall += 15 * 60_000L; sim.tick(true)
+        assertEquals(15 * 60_000L, sim.st.usedMs)
     }
 
     @Test fun warningsAt30_20_10_thenLockWithFinal() {
@@ -53,12 +53,27 @@ class EngineTest {
         assertEquals(1, sim.events.count { it is EngineEvent.Locked })
     }
 
-    @Test fun lockedStateDoesNotAccumulate() {
+    @Test fun screenTimeContinuesToAccumulateWhileProtectionIsPaused() {
         val sim = Sim(Settings(limitMinutes = 1, warningsEnabled = false), wall(2026, 9, 28, 10, 0), zone)
         sim.tick(); sim.run(70_000L)
         assertTrue(sim.st.locked)
         val used = sim.st.usedMs
-        sim.run(10 * 60_000L); assertEquals(used, sim.st.usedMs)
+        sim.run(10 * 60_000L)
+        assertEquals(used + 10 * 60_000L, sim.st.usedMs)
+    }
+
+    @Test fun disabledProtectionStillTracksUsageWithoutApplyingLimitOrSchedule() {
+        val settings = Settings(limitMinutes = 1, warningsEnabled = false, scheduleEnabled = true,
+            scheduleStartMin = 0, scheduleEndMin = 23 * 60)
+        val start = wall(2026, 9, 28, 10, 0)
+        var state = GuardState()
+        state = Engine.step(settings, state, TickInput(1_000L, start, zone, true, true),
+            enforceProtection = false).state
+        state = Engine.step(settings, state,
+            TickInput(121_000L, start + 120_000L, zone, true, true),
+            enforceProtection = false).state
+        assertEquals(120_000L, state.usedMs)
+        assertFalse(state.locked)
     }
 
     @Test fun shortLimitSkipsAlreadyPassedWarnings() {
