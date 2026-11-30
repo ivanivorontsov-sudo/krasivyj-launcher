@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.zIndex
 import org.ivanivorontsov.launcher.core.AnimGuard
 import org.ivanivorontsov.launcher.core.PageEffect
 import org.ivanivorontsov.launcher.core.PageFxMath
@@ -76,11 +77,17 @@ fun Modifier.pageEffect(effect: PageEffect, pager: PagerState, page: Int, itemsD
  * 1.4.9: STACK and DEPTH use signed z-order (−o), so the card that follows the finger stays on top
  * when swiping backwards as well as forwards.
  */
-private fun Modifier.zIndexFor(pager: PagerState, page: Int, effect: PageEffect): Modifier =
-    this.then(Modifier.layout { m, c ->
+private fun Modifier.zIndexFor(pager: PagerState, page: Int, effect: PageEffect): Modifier {
+    // For Accordion, zIndex = position - page. The shared position term cannot change the
+    // relative order of sibling pages, so use a static parent-data value and skip per-frame layout.
+    if (effect == PageEffect.ACCORDION) {
+        return this.zIndex(PageFxMath.stablePageZIndex(page))
+    }
+    return this.then(Modifier.layout { m, c ->
         val p = m.measure(c)
         layout(p.width, p.height) { p.place(0, 0, zIndex = PageFxMath.zIndex(effect, page - pager.position())) }
     })
+}
 
 /** Identity + a far camera, so a settled page never keeps a leftover rotation or scale. */
 private fun GraphicsLayerScope.resetLayer() {
@@ -124,6 +131,10 @@ private fun GraphicsLayerScope.applyAccordionLayer(offset: Float, vertical: Bool
         return
     }
     if (PageFxMath.isSettled(offset)) return
+
+    // Grid cells/widgets occupy separate slots. Modulate alpha at draw-call level to avoid
+    // allocating an offscreen full-page buffer while the Accordion is moving.
+    compositingStrategy = CompositingStrategy.ModulateAlpha
 
     val fraction = abs(offset).coerceAtMost(1f)
     if (vertical) {
