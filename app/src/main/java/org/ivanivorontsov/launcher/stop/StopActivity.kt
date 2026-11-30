@@ -136,6 +136,10 @@ private enum class Page(val title: String) { MAIN("Стоп-экран"), BLOCKE
 
 @Composable
 private fun StopRoot(close: () -> Unit) {
+    val ctx = LocalContext.current
+    val hasUsageAccess = ScreenUsageTracker.hasAccess(ctx)
+    var showUsageAccessPrompt by remember { mutableStateOf(!hasUsageAccess) }
+    var waitingForUsageAccess by remember { mutableStateOf(false) }
     val focus = remember { SettingsFocusController() }
     val focusId = (androidx.compose.ui.platform.LocalContext.current as? android.app.Activity)?.intent?.getStringExtra(SettingsAnchors.EXTRA_FOCUS)
     LaunchedEffect(focusId) {
@@ -151,6 +155,17 @@ private fun StopRoot(close: () -> Unit) {
     LaunchedEffect(resumeTick) {
         editingUnlocked = !store.hasPassword || StopActivity.editingUnlocked
         showPasswordPrompt = false
+
+        val accessNowGranted = ScreenUsageTracker.hasAccess(ctx)
+        if (accessNowGranted) {
+            waitingForUsageAccess = false
+            showUsageAccessPrompt = false
+            StopGuard.tick(forceUsageRefresh = true)
+        } else if (waitingForUsageAccess) {
+            // The user returned from Android's special-access page without enabling the switch.
+            waitingForUsageAccess = false
+            showUsageAccessPrompt = true
+        }
     }
     BackHandler {
         if (showPasswordPrompt) showPasswordPrompt = false
@@ -209,6 +224,46 @@ private fun StopRoot(close: () -> Unit) {
             showPasswordPrompt = false
         }
     )
+    if (showUsageAccessPrompt) {
+        AlertDialog(
+            onDismissRequest = {
+                waitingForUsageAccess = false
+                showUsageAccessPrompt = false
+            },
+            title = { Text("Нужно разрешение на статистику") },
+            text = {
+                Text(
+                    "Чтобы правильно считать всё время, когда телефон включён и разблокирован, " +
+                        "СуперСмарту нужен отдельный доступ Android «Доступ к статистике использования». " +
+                        "Без него система может задерживать фоновые проверки, и счётчик будет занижать время. " +
+                        "Нажмите «Открыть настройки», найдите СуперСмарт и включите разрешение."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    waitingForUsageAccess = true
+                    LockService.grantUntil = SystemClock.uptimeMillis() + 300_000L
+                    runCatching {
+                        ctx.startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                    }.onFailure {
+                        waitingForUsageAccess = false
+                        Toast.makeText(
+                            ctx,
+                            "Не удалось открыть настройки доступа к статистике использования Android",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    showUsageAccessPrompt = false
+                }) { Text("Открыть настройки") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    waitingForUsageAccess = false
+                    showUsageAccessPrompt = false
+                }) { Text("Пока нет") }
+            }
+        )
+    }
     }
 }
 
