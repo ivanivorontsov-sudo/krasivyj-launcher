@@ -129,6 +129,11 @@ object StopGuard {
             if (value != null && store.state.periodStart == periodStart) {
                 cachedUsageMs = value
                 cachedUsagePeriodStart = periodStart
+            } else if (store.state.periodStart == periodStart) {
+                // Never keep an old absolute total after Android failed to supply a fresh
+                // event stream: that would freeze the counter at an outdated value.
+                cachedUsageMs = null
+                cachedUsagePeriodStart = 0L
             }
             usageRefreshRunning.set(false)
             // Publish the exact system total immediately when the async query completes.
