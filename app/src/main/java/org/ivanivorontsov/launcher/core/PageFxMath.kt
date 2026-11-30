@@ -40,6 +40,13 @@ object PageFxMath {
      * backwards the incoming page sat behind the leaving one and appeared to freeze.
      * Fully off-screen pages are pushed far below so a stale layer cannot overdraw.
      */
+    /**
+     * Stable sibling order for Accordion pages. Its dynamic z-index is position - page,
+     * so the common scroll position cancels when comparing siblings. This static value
+     * avoids scheduling a placement pass for every pointer movement.
+     */
+    fun stablePageZIndex(page: Int): Float = -page.toFloat()
+
     fun zIndex(effect: PageEffect, o: Float): Float {
         if (isOffscreen(o)) return -100f - abs(o)
         return when (effect) {
