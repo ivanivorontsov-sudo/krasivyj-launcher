@@ -11,7 +11,9 @@ data class EngineConfig(
     val warnUnitMs: Long = 60_000L,
     val limitMsOverride: Long? = null,
     val clockToleranceMs: Long = 120_000L,
-    val maxTickGapMs: Long = 120_000L,
+    // Screen-off / user-present broadcasts close intervals; don't discard long gaps when
+    // Android has deferred background Handler callbacks. Usage Access remains the exact source.
+    val maxTickGapMs: Long = Long.MAX_VALUE,
     val bootCorrectionWindowMs: Long = 10 * 60_000L,
 ) {
     companion object {
@@ -141,7 +143,13 @@ object Engine {
 
     // ---------- Основной шаг ----------
 
-    fun step(s: Settings, st0: GuardState, input: TickInput, cfg: EngineConfig = EngineConfig()): StepResult {
+    fun step(
+        s: Settings,
+        st0: GuardState,
+        input: TickInput,
+        cfg: EngineConfig = EngineConfig(),
+        enforceProtection: Boolean = true,
+    ): StepResult {
         val events = ArrayList<EngineEvent>()
         val tr = trusted(st0, input, cfg)
         val now = tr.now
@@ -169,11 +177,18 @@ object Engine {
         st = when {
             input.absoluteUsageMs != null && input.absoluteUsagePeriodStart == st.periodStart ->
                 st.copy(usedMs = input.absoluteUsageMs.coerceAtLeast(0L))
-            input.counting && !st.locked ->
+            input.counting ->
                 st.copy(usedMs = st.usedMs + delta)
             else -> st
         }
         st = st.copy(lastTickElapsed = input.elapsed)
+
+        // Statistics remain active when Stop Screen protection is switched off. Do not
+        // apply warnings, limits, or schedule locks in that state.
+        if (!enforceProtection) {
+            st = st.copy(locked = false, lockReason = "")
+            return StepResult(st, events, now)
+        }
 
         // Лимит
         val remaining = remainingMs(s, st, cfg)
