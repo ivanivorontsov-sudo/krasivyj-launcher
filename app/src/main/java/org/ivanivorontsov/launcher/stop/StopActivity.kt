@@ -112,7 +112,7 @@ class StopActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         tick++
-        StopGuard.tick()
+        StopGuard.tick(forceUsageRefresh = true)
         org.ivanivorontsov.launcher.data.Device.applyRefreshRate(window, org.ivanivorontsov.launcher.LauncherApp.instance.store.config.value.highRefreshRate)
     }
     /** Leaving Stop Screen settings ends the one-password editing session. */
@@ -378,7 +378,19 @@ private fun MainPage(go: (Page) -> Unit) {
                 Text(StopGuard.fmt(s.limitMinutes * 60_000L), Modifier.width(110.dp).padding(horizontal = 12.dp), style = MaterialTheme.typography.titleMedium)
                 OutlinedButton(onClick = { changeSettings(s.copy(limitMinutes = (s.limitMinutes + 15).coerceAtMost(24 * 60)), "Увеличить дневной лимит") }) { Text("+15") }
             }
-            Info("Считается время, когда экран включён и разблокирован; звонки не считаются. Сброс в полночь.")
+            Info("Считается время, когда экран включён и разблокирован. Системные события позволяют восстановить точную длительность даже после сна телефона или перезапуска лаунчера. Сброс в заданное время суток.")
+            if (ScreenUsageTracker.hasAccess(ctx)) {
+                Info("Точный системный учёт экранного времени включён ✓")
+            } else {
+                Info("Для восстановления времени после сна или выгрузки приложения разрешите доступ к статистике использования Android. Без него остаётся резервный подсчёт по активным сеансам.")
+                OutlinedButton(onClick = {
+                    runCatching {
+                        ctx.startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                    }.onFailure {
+                        Toast.makeText(ctx, "Откройте настройки доступа к статистике использования Android вручную", Toast.LENGTH_LONG).show()
+                    }
+                }) { Text("Разрешить доступ к статистике использования") }
+            }
         } }
         item { Section("Пауза по расписанию") {
             SwitchRow("Расписание", s.scheduleEnabled) { v ->
