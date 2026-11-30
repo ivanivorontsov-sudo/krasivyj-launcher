@@ -201,6 +201,9 @@ object StopGuard {
         _view.value = StopView(enabled, paused, st.lockReason, st.usedMs,
             if (enabled && s.limitEnabled) Engine.remainingMs(s, st, org.ivanivorontsov.launcher.stop.core.EngineConfig()).coerceAtLeast(0) else null,
             until, hidden)
+        // The system accessibility service remains enabled for other gestures, but it should not
+        // receive global window events while Stop Screen is off.
+        org.ivanivorontsov.launcher.service.LockService.refreshEventSubscription()
         schedule()
     }
 
