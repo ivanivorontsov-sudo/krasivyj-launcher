@@ -28,6 +28,8 @@ data class TickInput(
     val counting: Boolean,      // экран включён и разблокирован (fallback when Usage Access is unavailable)
     /** Absolute unlocked-screen duration since periodStart, reconstructed from system screen/keyguard events. */
     val absoluteUsageMs: Long? = null,
+    /** Period this total belongs to; stale totals must never cross the daily reset boundary. */
+    val absoluteUsagePeriodStart: Long? = null,
 )
 
 sealed class EngineEvent {
@@ -165,7 +167,7 @@ object Engine {
             (input.elapsed - st.lastTickElapsed).coerceAtMost(cfg.maxTickGapMs)
         } else 0L
         st = when {
-            input.absoluteUsageMs != null ->
+            input.absoluteUsageMs != null && input.absoluteUsagePeriodStart == st.periodStart ->
                 st.copy(usedMs = input.absoluteUsageMs.coerceAtLeast(0L))
             input.counting && !st.locked ->
                 st.copy(usedMs = st.usedMs + delta)
