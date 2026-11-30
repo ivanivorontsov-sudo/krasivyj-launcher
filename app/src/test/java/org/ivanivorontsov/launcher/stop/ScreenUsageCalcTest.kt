@@ -68,4 +68,20 @@ class ScreenUsageCalcTest {
 
         assertEquals(200L, ScreenUsageCalc.totalMs(events, 0, 500))
     }
+    @Test fun infersActiveStateWhenFirstObservedTransitionTurnsScreenOff() {
+        val events = listOf(
+            ScreenUsageCalc.Event(300, ScreenUsageCalc.SCREEN_NON_INTERACTIVE),
+            ScreenUsageCalc.Event(450, ScreenUsageCalc.KEYGUARD_SHOWN)
+        )
+        assertEquals(300L, ScreenUsageCalc.totalMs(events, 0, 500))
+    }
+
+    @Test fun infersLockedStateWhenFirstObservedKeyguardTransitionIsHidden() {
+        val events = listOf(
+            ScreenUsageCalc.Event(-50, ScreenUsageCalc.SCREEN_INTERACTIVE),
+            ScreenUsageCalc.Event(250, ScreenUsageCalc.KEYGUARD_HIDDEN)
+        )
+        assertEquals(250L, ScreenUsageCalc.totalMs(events, 0, 500))
+    }
+
 }
