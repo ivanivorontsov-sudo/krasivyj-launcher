@@ -384,6 +384,7 @@ private fun MainPage(go: (Page) -> Unit) {
             } else {
                 Info("Для восстановления времени после сна или выгрузки приложения разрешите доступ к статистике использования Android. Без него остаётся резервный подсчёт по активным сеансам.")
                 OutlinedButton(onClick = {
+                    LockService.grantUntil = SystemClock.uptimeMillis() + 300_000L
                     runCatching {
                         ctx.startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
                     }.onFailure {
@@ -403,21 +404,21 @@ private fun MainPage(go: (Page) -> Unit) {
         } }
         item { Section("Защита") {
             SwitchRow("Перехват запрещённых приложений", a11y) {
-                LockService.grantUntil = SystemClock.uptimeMillis() + 120_000L
+                LockService.grantUntil = SystemClock.uptimeMillis() + 300_000L
                 runCatching { ctx.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
             }
             Info(if (a11y) "Служба спец. возможностей СуперСмарта включена ✓ — запрещённое приложение, открытое из уведомления или «Недавних», сразу закрывается."
                  else "Без службы специальных возможностей запрещённые приложения только скрыты: перехват открытия не работает.")
             Button(onClick = {
-                LockService.grantUntil = SystemClock.uptimeMillis() + 120_000L
+                LockService.grantUntil = SystemClock.uptimeMillis() + 300_000L
                 runCatching { ctx.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
             }) { Text("Настроить специальные возможности") }
             OutlinedButton(onClick = {
-                LockService.grantUntil = SystemClock.uptimeMillis() + 120_000L
+                LockService.grantUntil = SystemClock.uptimeMillis() + 300_000L
                 runCatching { ctx.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${ctx.packageName}"))) }
             }) { Text("О приложении · разрешить ограниченные настройки") }
             OutlinedButton(onClick = {
-                LockService.grantUntil = SystemClock.uptimeMillis() + 120_000L
+                LockService.grantUntil = SystemClock.uptimeMillis() + 300_000L
                 runCatching { ctx.startActivity(Intent("android.settings.HOME_SETTINGS")) }
             }) { Text("Выбрать лаунчер по умолчанию") }
             Info(if (adminActive) "Администратор устройства включён ✓. Перед удалением СуперСмарта Android попросит сначала отключить администратора."
