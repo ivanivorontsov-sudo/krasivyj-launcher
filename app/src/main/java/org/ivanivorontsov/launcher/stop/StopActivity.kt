@@ -625,6 +625,7 @@ private fun AppChecklist(info: String, selected: () -> Set<String>, protectedPkg
 
 @Composable
 private fun ReadOnlyStats(onHistory: () -> Unit, onUnlock: () -> Unit) {
+    val ctx = LocalContext.current
     val view by StopGuard.view.collectAsStateCompat()
     val historyCount = StopGuard.store.history.size
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 40.dp)) {
@@ -636,6 +637,16 @@ private fun ReadOnlyStats(onHistory: () -> Unit, onUnlock: () -> Unit) {
                 else -> "Сегодня за экраном: ${StopGuard.fmt(view.usedMs)}."
             })
             Info("Это только просмотр. Лимит, список приложений, строгий режим и пароль по-прежнему меняются после снятия блокировки.")
+            if (ScreenUsageTracker.hasAccess(ctx)) {
+                Info("Системный доступ к статистике использования Android выдан ✓")
+            } else {
+                Info("Без отдельного доступа Android к статистике резервный счётчик может отставать, если система задерживает работу приложения в фоне.")
+                OutlinedButton(onClick = {
+                    LockService.grantUntil = SystemClock.uptimeMillis() + 300_000L
+                    runCatching { ctx.startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+                        .onFailure { Toast.makeText(ctx, "Не удалось открыть настройки доступа к статистике Android", Toast.LENGTH_LONG).show() }
+                }) { Text("Разрешить доступ к статистике использования") }
+            }
         } }
         item { Section("История") {
             Row(Modifier.fillMaxWidth().clickable { onHistory() }.padding(vertical = 10.dp)) {
