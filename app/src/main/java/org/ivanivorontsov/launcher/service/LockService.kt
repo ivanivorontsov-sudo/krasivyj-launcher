@@ -45,6 +45,7 @@ class LockService : AccessibilityService() {
             return
         }
         val stopEnabled = runCatching { StopGuard.view.value.enabled }.getOrDefault(false)
+        val strict = stopEnabled && runCatching { StopGuard.store.settings.strictMode }.getOrDefault(false)
         val config = runCatching { org.ivanivorontsov.launcher.LauncherApp.instance.store.config.value }.getOrNull()
         val trackForeground = config?.digitOverlay == true &&
             config.digitMode == org.ivanivorontsov.launcher.core.DigitMode.APP
@@ -89,7 +90,7 @@ class LockService : AccessibilityService() {
         if (!state.enabled) return
 
         // Fast path: forbidden apps are handled without touching the accessibility node tree.
-        if (isState && StopGuard.isForbidden(pkg)) {
+        if (StopGuard.isForbidden(pkg)) {
             val now = SystemClock.uptimeMillis()
             if (now - lastHome > 400) {
                 lastHome = now
