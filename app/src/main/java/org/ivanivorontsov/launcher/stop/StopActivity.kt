@@ -247,13 +247,14 @@ private fun StopRoot(close: () -> Unit) {
                         ctx.startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
                     }.onFailure {
                         waitingForUsageAccess = false
+                        showUsageAccessPrompt = true
                         Toast.makeText(
                             ctx,
                             "Не удалось открыть настройки доступа к статистике использования Android",
                             Toast.LENGTH_LONG
                         ).show()
                     }
-                    showUsageAccessPrompt = false
+                    if (waitingForUsageAccess) showUsageAccessPrompt = false
                 }) { Text("Открыть настройки") }
             },
             dismissButton = {
