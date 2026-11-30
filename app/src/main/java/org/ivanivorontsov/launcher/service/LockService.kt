@@ -264,8 +264,9 @@ internal object LockServicePolicy {
         guarded: Set<String>,
         callPackages: Set<String>,
     ): Array<String>? {
-        if (trackForeground) return null // app-duration overlay must observe every foreground package
-        if (!stopEnabled) return emptyArray()
-        return (blocked + guarded + callPackages).toSortedSet().toTypedArray()
+        // Stop Screen must observe foreground changes for every app (pause whitelist and call detection).
+        // Filtering to blocked packages would leave lastForeground stale while another app is open.
+        if (trackForeground || stopEnabled) return null
+        return emptyArray()
     }
 }
