@@ -124,26 +124,23 @@ private fun GraphicsLayerScope.applyTransform(t: PageFxMath.PageTransform) {
 /** Allocation-free hot path for the full-screen accordion page effect. */
 private fun GraphicsLayerScope.applyAccordionLayer(offset: Float, vertical: Boolean) {
     resetLayer()
-    val extent = if (vertical) size.height else size.width
-    if (PageFxMath.isOffscreen(offset)) {
-        alpha = 0f
-        if (vertical) translationY = if (offset > 0f) extent else -extent
-        else translationX = if (offset > 0f) extent else -extent
-        return
-    }
-    if (PageFxMath.isSettled(offset)) return
 
-    // Grid cells/widgets occupy separate slots. Modulate alpha at draw-call level to avoid
-    // allocating an offscreen full-page buffer while the Accordion is moving.
+    // Keep the compositing strategy constant through motion, the viewport boundary and rest.
+    // Previously the offscreen/settled early returns left Auto active; with alpha < 1 that
+    // makes Compose allocate an offscreen buffer exactly when the outgoing page disappears.
     compositingStrategy = CompositingStrategy.ModulateAlpha
 
-    val fraction = abs(offset).coerceAtMost(1f)
+    val fraction = PageFxMath.accordionProgress(offset)
+    if (fraction == 0f) return
+
+    // Collapse to a zero-width hinge. Do not replace the continuous fold with a separate
+    // alpha=0 + full-page translation when |offset| reaches 1: that creates a RenderNode jump.
     if (vertical) {
         transformOrigin = TransformOrigin(0.5f, if (offset < 0f) 1f else 0f)
-        scaleY = (1f - fraction).coerceIn(0f, 1f)
+        scaleY = 1f - fraction
     } else {
         transformOrigin = TransformOrigin(if (offset < 0f) 1f else 0f, 0.5f)
-        scaleX = (1f - fraction).coerceIn(0f, 1f)
+        scaleX = 1f - fraction
     }
     alpha = 1f - 0.3f * fraction
 }

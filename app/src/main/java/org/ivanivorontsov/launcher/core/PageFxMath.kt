@@ -32,6 +32,10 @@ object PageFxMath {
     /** True when the page is the settled current page (offset 0, or a leftover fraction). */
     fun isSettled(o: Float): Boolean = abs(o) <= SETTLE_EPS
 
+    /** Continuous Accordion progress: it reaches 1 at the viewport edge and stays there beyond it. */
+    fun accordionProgress(o: Float): Float =
+        if (isSettled(o)) 0f else abs(o).coerceAtMost(1f)
+
     /**
      * Sibling draw order for a page at signed offset [o] = page - pagerPosition.
      *
@@ -102,6 +106,33 @@ object PageFxMath {
 
     val Identity = PageTransform()
 
+    /**
+     * Continuous Accordion fold. At |offset| >= 1 the page has zero width and remains on
+     * its hinge; it is not switched to a second hidden/translated state. ModulateAlpha is
+     * deliberate even at rest so the compositing strategy never changes at either boundary.
+     */
+    fun accordionTransform(o: Float, vertical: Boolean = false): PageTransform {
+        val fraction = accordionProgress(o)
+        if (fraction == 0f) return PageTransform(modulateAlpha = true)
+        return if (vertical) {
+            PageTransform(
+                alpha = 1f - 0.3f * fraction,
+                scaleY = 1f - fraction,
+                originX = 0.5f,
+                originY = if (o < 0f) 1f else 0f,
+                modulateAlpha = true,
+            )
+        } else {
+            PageTransform(
+                alpha = 1f - 0.3f * fraction,
+                scaleX = 1f - fraction,
+                originX = if (o < 0f) 1f else 0f,
+                originY = 0.5f,
+                modulateAlpha = true,
+            )
+        }
+    }
+
     fun hidden(o: Float, pageWidth: Float, vertical: Boolean = false): PageTransform {
         val e = max(pageWidth, 1f)
         val t = when {
@@ -115,6 +146,7 @@ object PageFxMath {
 
     fun pageTransform(effect: PageEffect, o: Float, pageWidth: Float, pageHeight: Float = pageWidth, vertical: Boolean = false): PageTransform {
         val extent = if (vertical) pageHeight else pageWidth
+        if (effect == PageEffect.ACCORDION) return accordionTransform(o, vertical)
         if (effect == PageEffect.NONE) return if (isOffscreen(o)) hidden(o, extent, vertical) else Identity
         if (isOffscreen(o)) return hidden(o, extent, vertical)
         if (isSettled(o)) return Identity
