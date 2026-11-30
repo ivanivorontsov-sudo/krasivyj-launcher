@@ -28,7 +28,9 @@ class EngineTest {
     @Test fun countsOnlyWhenCounting() {
         val sim = Sim(Settings(limitMinutes = 120), wall(2026, 9, 28, 10, 0), zone)
         sim.tick(); sim.run(10 * 60_000L); assertEquals(10 * 60_000L, sim.st.usedMs)
+        sim.tick(counting = false) // screen-off transition closes the active interval immediately
         sim.run(10 * 60_000L, counting = false); assertEquals(10 * 60_000L, sim.st.usedMs)
+        sim.tick(counting = true) // unlock transition begins a new active interval
         sim.run(60_000L); assertEquals(11 * 60_000L, sim.st.usedMs)
     }
 
