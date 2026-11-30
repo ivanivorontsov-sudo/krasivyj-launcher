@@ -41,9 +41,9 @@ object PageFxMath {
      * Fully off-screen pages are pushed far below so a stale layer cannot overdraw.
      */
     /**
-     * Stable sibling order for Accordion pages. Its dynamic z-index is position - page,
-     * so the common scroll position cancels when comparing siblings. This static value
-     * avoids scheduling a placement pass for every pointer movement.
+     * Stable sibling order for Accordion, Stack and Depth pages. Their dynamic z-index
+     * is position - page, so the common scroll position cancels when comparing siblings.
+     * This static value avoids a placement pass for every pointer movement.
      */
     fun stablePageZIndex(page: Int): Float = -page.toFloat()
 
