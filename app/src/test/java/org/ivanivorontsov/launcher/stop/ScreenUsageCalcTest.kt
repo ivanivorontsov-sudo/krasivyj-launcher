@@ -70,6 +70,7 @@ class ScreenUsageCalcTest {
     }
     @Test fun infersActiveStateWhenFirstObservedTransitionTurnsScreenOff() {
         val events = listOf(
+            ScreenUsageCalc.Event(-10, ScreenUsageCalc.KEYGUARD_HIDDEN),
             ScreenUsageCalc.Event(300, ScreenUsageCalc.SCREEN_NON_INTERACTIVE),
             ScreenUsageCalc.Event(450, ScreenUsageCalc.KEYGUARD_SHOWN)
         )
