@@ -425,6 +425,7 @@ private fun MainPage(go: (Page) -> Unit) {
                  else "Администратор устройства добавляет системное подтверждение перед удалением СуперСмарта. Это дополнительный барьер, а не замена пароля и строгого режима.")
             if (!adminActive) {
                 Button(onClick = {
+                    LockService.grantUntil = SystemClock.uptimeMillis() + 300_000L
                     val component = android.content.ComponentName(ctx, StopAdminReceiver::class.java)
                     val request = Intent(android.app.admin.DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
                         .putExtra(android.app.admin.DevicePolicyManager.EXTRA_DEVICE_ADMIN, component)
