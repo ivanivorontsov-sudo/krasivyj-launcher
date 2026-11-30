@@ -20,8 +20,8 @@ import android.provider.CalendarContract
 import android.provider.Settings
 import android.util.Log
 import android.view.Display
-import android.view.Surface
 import android.view.Window
+import android.view.View
 import android.animation.ValueAnimator
 import org.ivanivorontsov.launcher.service.LockService
 
@@ -202,60 +202,116 @@ object Device {
      * Does not switch resolution. The mode id is cached so a swipe-home can re-apply it
      * without listing modes again. Logs the live mode as `UyutHz`.
      */
+    /**
+     * Ask Android for a high refresh preference without pinning a fixed Display.Mode or
+     * reaching into hidden ViewRootImpl/Surface fields.
+     *
+     * API 35+: use the adaptive HIGH category, keep power-savings balancing and touch boost
+     * enabled, so Android/ColorOS can boost during gestures and settle when the UI is idle.
+     * API 26–34: use the public window preferredRefreshRate hint only.
+     */
     @Suppress("DEPRECATION")
     fun applyRefreshRate(window: Window, high: Boolean) {
-        val display = window.decorView.display ?: windowManagerDisplay(window) ?: return
-        val lp = window.attributes
-        if (!high) {
+        val decor = window.decorView
+
+        if (Build.VERSION.SDK_INT >= 35) {
+            val requested = if (high) {
+                View.REQUESTED_FRAME_RATE_CATEGORY_HIGH.toFloat()
+            } else {
+                View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE.toFloat()
+            }
+
+            val current = runCatching { decor.getRequestedFrameRate() }.getOrNull()
+            if (current == null || kotlin.math.abs(current - requested) > 0.01f) {
+                runCatching { decor.setRequestedFrameRate(requested) }
+            }
+
+            // Do not turn off ARR's balancing. Touch boost remains enabled for swipe gestures.
+            runCatching {
+                if (!window.isFrameRatePowerSavingsBalanced()) {
+                    window.setFrameRatePowerSavingsBalanced(true)
+                }
+                if (!window.getFrameRateBoostOnTouchEnabled()) {
+                    window.setFrameRateBoostOnTouchEnabled(true)
+                }
+            }
+
+            // Clear legacy fixed-mode pinning left by earlier builds.
+            val lp = window.attributes
             if (lp.preferredDisplayModeId != 0 || lp.preferredRefreshRate != 0f) {
                 lp.preferredDisplayModeId = 0
                 lp.preferredRefreshRate = 0f
                 window.attributes = lp
             }
-            hintFrameRate(window, 0f)
             return
         }
-        val best = bestMode(display) ?: return
-        if (lp.preferredDisplayModeId != best.id || lp.preferredRefreshRate != best.rate) {
-            lp.preferredDisplayModeId = best.id
-            lp.preferredRefreshRate = best.rate
+
+        val display = decor.display ?: windowManagerDisplay(window) ?: return
+        val desiredRate = if (high) bestMode(display)?.rate ?: 0f else 0f
+        val lp = window.attributes
+        val needsUpdate = lp.preferredDisplayModeId != 0 ||
+            kotlin.math.abs(lp.preferredRefreshRate - desiredRate) > 0.1f
+        if (needsUpdate) {
+            // preferredRefreshRate is the intended API when only the refresh rate—not resolution/mode—matters.
+            lp.preferredDisplayModeId = 0
+            lp.preferredRefreshRate = desiredRate
             window.attributes = lp
-            // 1.3.9: log only real changes (it formatted a string and queried the display mode on every resume).
-            logRefresh("request ${fmtHz(best.rate)} mode ${best.id}", display)
+            logRefresh(if (high && desiredRate > 0f) "prefer ${fmtHz(desiredRate)}" else "no refresh preference", display)
         }
-        hintFrameRate(window, best.rate)
     }
 
-    /** Drop the cached mode after a display change so the next apply re-reads supported modes. */
+    /** Drop the cached rate after a physical display/resolution change. */
     fun invalidateRefreshCache() { refreshPick = null }
 
-    fun registerDisplayRefresh(activity: android.app.Activity, busy: () -> Boolean = { false }, high: () -> Boolean): DisplayManager.DisplayListener {
-        val dm = activity.getSystemService(DisplayManager::class.java)
-        val main = Handler(Looper.getMainLooper())
-        var pending = false
-        val listener = object : DisplayManager.DisplayListener {
-            override fun onDisplayAdded(displayId: Int) {}
-            override fun onDisplayRemoved(displayId: Int) {}
-            override fun onDisplayChanged(displayId: Int) {
-                val current = activity.display?.displayId ?: Display.DEFAULT_DISPLAY
-                if (displayId != current && displayId != Display.DEFAULT_DISPLAY) return
-                // 1.3.9: ColorOS switches 60↔120/144 Hz around every Home transition and each switch fires this.
-                // Before, every callback dropped the mode cache (binder query of all modes) and re-applied window
-                // attributes in the middle of the return animation. The cache is keyed by resolution already, so it
-                // stays; and while a transition runs we re-apply once, after it.
+    private class RefreshDisplayListener(
+        private val activity: android.app.Activity,
+        private val busy: () -> Boolean,
+        private val high: () -> Boolean,
+    ) : DisplayManager.DisplayListener {
+        private val main = Handler(Looper.getMainLooper())
+        private val reapply = object : Runnable {
+            override fun run() {
+                if (activity.isFinishing || activity.isDestroyed) return
                 if (busy()) {
-                    if (!pending) { pending = true; main.postDelayed({ pending = false; applyRefreshRate(activity.window, high()) }, 700) }
+                    main.postDelayed(this, 250L)
                     return
                 }
                 applyRefreshRate(activity.window, high())
             }
         }
-        dm.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+
+        override fun onDisplayChanged(displayId: Int) {
+            val current = activity.display?.displayId ?: Display.DEFAULT_DISPLAY
+            if (displayId != current && displayId != Display.DEFAULT_DISPLAY) return
+
+            // ColorOS can emit several 60↔144 Hz callbacks around one Home transition.
+            // Debounce the burst; never re-request a mode in the middle of the animation.
+            main.removeCallbacks(reapply)
+            main.postDelayed(reapply, 500L)
+        }
+
+        fun dispose() {
+            main.removeCallbacks(reapply)
+        }
+    }
+
+    fun registerDisplayRefresh(
+        activity: android.app.Activity,
+        busy: () -> Boolean = { false },
+        high: () -> Boolean
+    ): DisplayManager.DisplayListener {
+        val listener = RefreshDisplayListener(activity, busy, high)
+        activity.getSystemService(DisplayManager::class.java)
+            .registerDisplayListener(listener, Handler(Looper.getMainLooper()))
         return listener
     }
 
     fun unregisterDisplayRefresh(activity: android.app.Activity, listener: DisplayManager.DisplayListener?) {
         if (listener == null) return
+        (listener as? RefreshDisplayListener)?.dispose()
         runCatching { activity.getSystemService(DisplayManager::class.java).unregisterDisplayListener(listener) }
     }
 
@@ -269,56 +325,22 @@ object Device {
         d.supportedModes.maxOf { it.refreshRate }
     } catch (_: Exception) { 60f }
 
-    private data class ModePick(val id: Int, val rate: Float, val w: Int, val h: Int)
+    private data class RatePick(val rate: Float, val w: Int, val h: Int)
 
-    @Volatile private var refreshPick: ModePick? = null
+    @Volatile private var refreshPick: RatePick? = null
 
     @Suppress("DEPRECATION")
     private fun windowManagerDisplay(window: Window): Display? =
         (window.context.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager).defaultDisplay
 
-    private fun bestMode(display: Display): ModePick? {
+    private fun bestMode(display: Display): RatePick? {
         val cur = display.mode
         val cached = refreshPick
         if (cached != null && cached.w == cur.physicalWidth && cached.h == cur.physicalHeight) return cached
         val best = display.supportedModes
             .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
             .maxByOrNull { it.refreshRate } ?: return null
-        return ModePick(best.modeId, best.refreshRate, cur.physicalWidth, cur.physicalHeight).also { refreshPick = it }
-    }
-
-    private fun hintFrameRate(window: Window, rate: Float) {
-        val view = window.decorView
-        if (Build.VERSION.SDK_INT >= 35) {
-            val requested = if (rate > 1f) rate else android.view.View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE
-            runCatching { view.setRequestedFrameRate(requested) }
-            runCatching { window.setFrameRatePowerSavingsBalanced(false) }
-        }
-        if (Build.VERSION.SDK_INT >= 30 && rate > 1f) hintSurface(view, rate)
-    }
-
-    /** Hidden ViewRootImpl surface, when the platform still lets us see it. Public mode id is the real request. */
-    // 1.3.9: reflection is resolved once. Before, every resume did getMethod/getDeclaredField on hidden API
-    // (with the runtime's hidden-API checks and, where blocked, an exception) on the main thread at the
-    // exact moment the Home transition starts.
-    @Volatile private var surfaceReflectFailed = false
-    private var getRootMethod: java.lang.reflect.Method? = null
-    private var surfaceField: java.lang.reflect.Field? = null
-
-    private fun hintSurface(view: android.view.View, rate: Float) {
-        if (surfaceReflectFailed) return
-        try {
-            val m = getRootMethod ?: android.view.View::class.java.getMethod("getViewRootImpl").also { getRootMethod = it }
-            val root = m.invoke(view) ?: return
-            val field = surfaceField ?: root.javaClass.getDeclaredField("mSurface").also { it.isAccessible = true; surfaceField = it }
-            val surface = field.get(root) as? Surface ?: return
-            if (!surface.isValid) return
-            if (Build.VERSION.SDK_INT >= 31) {
-                surface.setFrameRate(rate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT, Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS)
-            } else {
-                surface.setFrameRate(rate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT)
-            }
-        } catch (_: Throwable) { surfaceReflectFailed = true }
+        return RatePick(best.refreshRate, cur.physicalWidth, cur.physicalHeight).also { refreshPick = it }
     }
 
     private fun logRefresh(request: String, display: Display) {
