@@ -149,9 +149,9 @@ object StopGuard {
         val pm = ctx.getSystemService(PowerManager::class.java)
         val km = ctx.getSystemService(KeyguardManager::class.java)
         val fg = lastForeground
-        // The global screen/keyguard timeline doesn't depend on app foreground. In fallback
-        // mode, don't let an inactive accessibility service suppress the counter either.
-        val counting = pm.isInteractive && !km.isKeyguardLocked && (!enabled || !isCall(fg))
+        // This is a device screen-time counter, not an app-foreground timer:
+        // every unlocked, interactive interval counts, including the dialer/call UI.
+        val counting = pm.isInteractive && !km.isKeyguardLocked
         val previousState = store.state
         val zone = ZoneId.systemDefault()
         val nowWall = System.currentTimeMillis()
