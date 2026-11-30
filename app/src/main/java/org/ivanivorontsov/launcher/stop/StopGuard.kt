@@ -86,10 +86,9 @@ object StopGuard {
     private val loop = Runnable { tick(); schedule() }
     private fun schedule() {
         h.removeCallbacks(loop)
-        // While Stop Screen is enabled, keep its daily usage counter current even when
-        // the optional limit and schedule are off. Screen-off time is reconstructed from
-        // Android's event history on the next wake/unlock.
-        if (store.enabled && ctx.getSystemService(PowerManager::class.java).isInteractive) {
+        // Screen-time statistics are independent of the protection switch. The read-only
+        // statistics page remains useful when Stop Screen itself is disabled.
+        if (ctx.getSystemService(PowerManager::class.java).isInteractive) {
             h.postDelayed(loop, TICK_MS)
         }
     }
@@ -140,12 +139,14 @@ object StopGuard {
     @Synchronized
     fun tick(forceUsageRefresh: Boolean = false) {
         if (!::store.isInitialized) return
-        if (!store.enabled) { publish(); return }
+        val enabled = store.enabled
         val s = store.settings
         val pm = ctx.getSystemService(PowerManager::class.java)
         val km = ctx.getSystemService(KeyguardManager::class.java)
         val fg = lastForeground
-        val counting = pm.isInteractive && !km.isKeyguardLocked && !isCall(fg)
+        // The global screen/keyguard timeline doesn't depend on app foreground. In fallback
+        // mode, don't let an inactive accessibility service suppress the counter either.
+        val counting = pm.isInteractive && !km.isKeyguardLocked && (!enabled || !isCall(fg))
         val previousState = store.state
         val zone = ZoneId.systemDefault()
         val nowWall = System.currentTimeMillis()
@@ -160,7 +161,8 @@ object StopGuard {
                 SystemClock.elapsedRealtime(), nowWall, zone, autoTime, counting,
                 absoluteUsageMs = absoluteUsage,
                 absoluteUsagePeriodStart = cachedUsagePeriodStart.takeIf { absoluteUsage != null }
-            )
+            ),
+            enforceProtection = enabled
         )
         store.state = r.state
         if (r.state.periodStart != previousState.periodStart) {
