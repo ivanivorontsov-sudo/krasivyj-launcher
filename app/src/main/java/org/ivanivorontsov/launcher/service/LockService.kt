@@ -52,24 +52,8 @@ class LockService : AccessibilityService() {
         val config = runCatching { org.ivanivorontsov.launcher.LauncherApp.instance.store.config.value }.getOrNull()
         val trackForeground = config?.digitOverlay == true &&
             config.digitMode == org.ivanivorontsov.launcher.core.DigitMode.APP
-        val blocked = if (stopEnabled) runCatching { StopGuard.store.blocked }.getOrDefault(emptySet()) else emptySet()
-        val calls = buildSet {
-            add("com.android.server.telecom")
-            add("com.android.incallui")
-            add("com.samsung.android.incallui")
-            add("com.android.phone")
-            runCatching {
-                getSystemService(android.telecom.TelecomManager::class.java)?.defaultDialerPackage
-            }.getOrNull()?.let { add(it) }
-        }
         val events = LockServicePolicy.eventTypes(stopEnabled, strict, trackForeground)
-        val packages = LockServicePolicy.packageNames(
-            stopEnabled = stopEnabled,
-            trackForeground = trackForeground,
-            blocked = blocked,
-            guarded = if (strict) GUARDED_PKGS else emptySet(),
-            callPackages = calls
-        )
+        val packages = LockServicePolicy.packageNames(stopEnabled, trackForeground)
         val info = runCatching { serviceInfo }.getOrNull() ?: return
         val samePackages = info.packageNames?.toSet() == packages?.toSet()
         val timeout = if (strict) STRICT_NOTIFICATION_TIMEOUT_MS else NORMAL_NOTIFICATION_TIMEOUT_MS
@@ -257,16 +241,10 @@ internal object LockServicePolicy {
         return events
     }
 
-    fun packageNames(
-        stopEnabled: Boolean,
-        trackForeground: Boolean,
-        blocked: Set<String>,
-        guarded: Set<String>,
-        callPackages: Set<String>,
-    ): Array<String>? {
+    fun packageNames(stopEnabled: Boolean, trackForeground: Boolean): Array<String>? {
         // Stop Screen must observe foreground changes for every app (pause whitelist and call detection).
         // Filtering to blocked packages would leave lastForeground stale while another app is open.
-        if (trackForeground || stopEnabled) return null
-        return emptyArray()
+        // The per-app digit counter likewise needs every foreground package.
+        return if (trackForeground || stopEnabled) null else emptyArray()
     }
 }
