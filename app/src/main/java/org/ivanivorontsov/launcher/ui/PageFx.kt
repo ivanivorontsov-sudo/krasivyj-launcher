@@ -55,10 +55,10 @@ fun Modifier.pageEffect(effect: PageEffect, pager: PagerState, page: Int, itemsD
             fx == PageEffect.WAVE && !vertical -> this
             else -> this.zIndexFor(pager, page, fx).graphicsLayer {
                 val offset = page - pager.position()
-                if (fx == PageEffect.ACCORDION && !vertical) {
+                if (fx == PageEffect.ACCORDION) {
                     // Accordion's transform is trivial; write the RenderNode properties directly.
                     // This avoids allocating a PageTransform object for every page on every frame.
-                    applyAccordionLayer(offset)
+                    applyAccordionLayer(offset, vertical)
                 } else {
                     applyTransform(PageFxMath.pageTransform(fx, offset, size.width, size.height, vertical))
                 }
@@ -114,21 +114,27 @@ private fun GraphicsLayerScope.applyTransform(t: PageFxMath.PageTransform) {
 }
 
 /** Allocation-free hot path for the full-screen accordion page effect. */
-private fun GraphicsLayerScope.applyAccordionLayer(offset: Float) {
+private fun GraphicsLayerScope.applyAccordionLayer(offset: Float, vertical: Boolean) {
     resetLayer()
+    val extent = if (vertical) size.height else size.width
     if (PageFxMath.isOffscreen(offset)) {
         alpha = 0f
-        translationX = if (offset > 0f) size.width else -size.width
+        if (vertical) translationY = if (offset > 0f) extent else -extent
+        else translationX = if (offset > 0f) extent else -extent
         return
     }
     if (PageFxMath.isSettled(offset)) return
 
     val fraction = abs(offset).coerceAtMost(1f)
-    transformOrigin = TransformOrigin(if (offset < 0f) 1f else 0f, 0.5f)
-    scaleX = (1f - fraction).coerceIn(0f, 1f)
+    if (vertical) {
+        transformOrigin = TransformOrigin(0.5f, if (offset < 0f) 1f else 0f)
+        scaleY = (1f - fraction).coerceIn(0f, 1f)
+    } else {
+        transformOrigin = TransformOrigin(if (offset < 0f) 1f else 0f, 0.5f)
+        scaleX = (1f - fraction).coerceIn(0f, 1f)
+    }
     alpha = 1f - 0.3f * fraction
 }
-
 internal fun GraphicsLayerScope.pageLayer(effect: PageEffect, o: Float) {
     applyTransform(PageFxMath.pageTransform(effect, o, size.width))
 }
