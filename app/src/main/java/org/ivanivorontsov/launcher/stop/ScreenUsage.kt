@@ -12,7 +12,7 @@ import android.os.Process
  * package names or application-activity events.
  */
 internal object ScreenUsageTracker {
-    private const val LOOKBACK_MS = 24L * 60L * 60L * 1000L
+    private const val LOOKBACK_MS = 48L * 60L * 60L * 1000L
 
     fun hasAccess(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
@@ -97,17 +97,43 @@ internal object ScreenUsageCalc {
             .filter { it.timestamp <= end }
             .sortedBy { it.timestamp }
 
-        val hasScreenEvents = ordered.any {
+        val beforeBegin = ordered.filter { it.timestamp < begin }
+        val fromBegin = ordered.filter { it.timestamp >= begin }
+
+        val previousScreen = beforeBegin.lastOrNull {
             it.type == SCREEN_INTERACTIVE || it.type == SCREEN_NON_INTERACTIVE
         }
-        val hasKeyguardEvents = ordered.any {
+        val firstScreen = fromBegin.firstOrNull {
+            it.type == SCREEN_INTERACTIVE || it.type == SCREEN_NON_INTERACTIVE
+        }
+        val previousKeyguard = beforeBegin.lastOrNull {
+            it.type == KEYGUARD_SHOWN || it.type == KEYGUARD_HIDDEN
+        }
+        val firstKeyguard = fromBegin.firstOrNull {
             it.type == KEYGUARD_SHOWN || it.type == KEYGUARD_HIDDEN
         }
 
-        // If a state type has no history at all, use the live system state. If there are events
-        // after the start but no preceding transition, use the conservative initial state.
-        var interactive = if (hasScreenEvents) false else fallbackInteractive
-        var keyguardLocked = if (hasKeyguardEvents) true else fallbackKeyguardLocked
+        // If Android has no transition before the requested period, infer the state immediately
+        // before the first in-period transition (e.g. SCREEN_NON_INTERACTIVE means it had been on).
+        var interactive = when (previousScreen?.type) {
+            SCREEN_INTERACTIVE -> true
+            SCREEN_NON_INTERACTIVE -> false
+            else -> when (firstScreen?.type) {
+                SCREEN_NON_INTERACTIVE -> true
+                SCREEN_INTERACTIVE -> false
+                else -> fallbackInteractive
+            }
+        }
+        var keyguardLocked = when (previousKeyguard?.type) {
+            KEYGUARD_SHOWN -> true
+            KEYGUARD_HIDDEN -> false
+            else -> when (firstKeyguard?.type) {
+                KEYGUARD_HIDDEN -> true
+                KEYGUARD_SHOWN -> false
+                else -> fallbackKeyguardLocked
+            }
+        }
+
         var cursor = begin
         var total = 0L
 
