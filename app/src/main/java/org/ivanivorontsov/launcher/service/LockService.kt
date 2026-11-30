@@ -23,19 +23,76 @@ class LockService : AccessibilityService() {
     private var lastStateWindow = ""
     private val ime by lazy { runCatching { getSystemService(android.view.inputmethod.InputMethodManager::class.java).inputMethodList.map { it.packageName }.toSet() }.getOrDefault(emptySet()) }
 
-    override fun onServiceConnected() { instance = this }
-    override fun onUnbind(intent: android.content.Intent?): Boolean { instance = null; return super.onUnbind(intent) }
+    override fun onServiceConnected() {
+        instance = this
+        refreshEventSubscription()
+    }
+
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        instance = null
+        return super.onUnbind(intent)
+    }
+
+    /**
+     * Android keeps an enabled AccessibilityService alive even when its feature is switched off.
+     * Change the event subscription itself, not just the callback's early-return condition:
+     * while Stop Screen is off, we need no global window/content event stream unless the optional
+     * per-app digit counter is enabled.
+     */
+    private fun refreshEventSubscription() {
+        val stopEnabled = runCatching { StopGuard.view.value.enabled }.getOrDefault(false)
+        val strict = stopEnabled && runCatching { StopGuard.store.settings.strictMode }.getOrDefault(false)
+        val config = runCatching { org.ivanivorontsov.launcher.LauncherApp.instance.store.config.value }.getOrNull()
+        val trackForeground = config?.digitOverlay == true &&
+            config.digitMode == org.ivanivorontsov.launcher.core.DigitMode.APP
+        val blocked = if (stopEnabled) runCatching { StopGuard.store.blocked }.getOrDefault(emptySet()) else emptySet()
+        val calls = buildSet {
+            add("com.android.server.telecom")
+            add("com.android.incallui")
+            add("com.samsung.android.incallui")
+            add("com.android.phone")
+            runCatching {
+                getSystemService(android.telecom.TelecomManager::class.java)?.defaultDialerPackage
+            }.getOrNull()?.let { add(it) }
+        }
+        val events = LockServicePolicy.eventTypes(stopEnabled, strict, trackForeground)
+        val packages = LockServicePolicy.packageNames(
+            stopEnabled = stopEnabled,
+            trackForeground = trackForeground,
+            blocked = blocked,
+            guarded = if (strict) GUARDED_PKGS else emptySet(),
+            callPackages = calls
+        )
+        val info = runCatching { serviceInfo }.getOrNull() ?: return
+        val samePackages = info.packageNames?.toSet() == packages?.toSet()
+        val timeout = if (strict) STRICT_NOTIFICATION_TIMEOUT_MS else NORMAL_NOTIFICATION_TIMEOUT_MS
+        if (info.eventTypes == events && samePackages && info.notificationTimeout == timeout) return
+
+        info.eventTypes = events
+        info.packageNames = packages
+        info.notificationTimeout = timeout
+        runCatching { setServiceInfo(info) }
+    }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
         e ?: return
+
+        val state = StopGuard.view.value
+        val config = runCatching { org.ivanivorontsov.launcher.LauncherApp.instance.store.config.value }.getOrNull()
+        val trackForeground = config?.digitOverlay == true &&
+            config.digitMode == org.ivanivorontsov.launcher.core.DigitMode.APP
+        if (!state.enabled && !trackForeground) return
+
         val pkg = e.packageName?.toString() ?: return
         val isState = e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
         val isContent = e.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
 
         if (isState && pkg != "com.android.systemui" && pkg !in ime) {
-            StopGuard.lastForeground = pkg
-            ForegroundClock.note(pkg)
+            if (state.enabled) StopGuard.lastForeground = pkg
+            if (trackForeground) ForegroundClock.note(pkg)
         }
+
+        if (!state.enabled) return
 
         // Fast path: forbidden apps are handled without touching the accessibility node tree.
         if (isState && StopGuard.isForbidden(pkg)) {
@@ -48,8 +105,7 @@ class LockService : AccessibilityService() {
             return
         }
 
-        val state = StopGuard.view.value
-        if (!state.enabled || !StopGuard.store.settings.strictMode || pkg !in GUARDED_PKGS) return
+        if (!StopGuard.store.settings.strictMode || pkg !in GUARDED_PKGS) return
         if (!isState && !isContent) return
 
         val now = SystemClock.uptimeMillis()
@@ -147,10 +203,14 @@ class LockService : AccessibilityService() {
         @Volatile var grantUntil = 0L
         private const val CONTENT_SCAN_INTERVAL_MS = 750L
         private const val STATE_WINDOW_RESCAN_MS = 2_000L
+        private const val NORMAL_NOTIFICATION_TIMEOUT_MS = 250L
+        private const val STRICT_NOTIFICATION_TIMEOUT_MS = 500L
         private const val MAX_PAGE_NODES = 180
         private const val MAX_NODE_DEPTH = 18
         fun lock(): Boolean = Build.VERSION.SDK_INT >= 28 && instance?.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) == true
         fun notifications(): Boolean = instance?.performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS) == true
+        /** Rebuilds the OS event subscription after Stop Screen or the optional app timer changes. */
+        fun refreshEventSubscription() { instance?.refreshEventSubscription() }
 
         val GUARDED_PKGS = setOf(
             "com.android.settings", "com.google.android.packageinstaller", "com.android.packageinstaller",
@@ -177,4 +237,28 @@ internal fun isSettingsDeviceAdminPage(packageName: String, className: CharSeque
     if (className?.toString()?.contains("DeviceAdmin", ignoreCase = true) == true) return true
     if (pageText.isEmpty()) return false
     return LockService.DEVICE_ADMIN_TITLES.any { pageText.contains(it, ignoreCase = true) }
+}
+
+/** The least expensive accessibility event stream that still supports the enabled features. */
+internal object LockServicePolicy {
+    fun eventTypes(stopEnabled: Boolean, strictMode: Boolean, trackForeground: Boolean): Int {
+        if (!stopEnabled && !trackForeground) return 0
+        var events = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        if (stopEnabled && strictMode) {
+            events = events or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        }
+        return events
+    }
+
+    fun packageNames(
+        stopEnabled: Boolean,
+        trackForeground: Boolean,
+        blocked: Set<String>,
+        guarded: Set<String>,
+        callPackages: Set<String>,
+    ): Array<String>? {
+        if (trackForeground) return null // app-duration overlay must observe every foreground package
+        if (!stopEnabled) return emptyArray()
+        return (blocked + guarded + callPackages).toSortedSet().toTypedArray()
+    }
 }
