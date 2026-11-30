@@ -58,15 +58,15 @@ class LockServicePolicyTest {
         )
     }
 
-    @Test fun stopScreenFiltersEventsToBlockedGuardedAndCallPackages() {
-        val packages = LockServicePolicy.packageNames(
-            stopEnabled = true,
-            trackForeground = false,
-            blocked = setOf("com.example.blocked"),
-            guarded = setOf("com.android.settings"),
-            callPackages = setOf("com.android.phone")
-        )!!.toSet()
-
-        assertEquals(setOf("com.example.blocked", "com.android.settings", "com.android.phone"), packages)
+    @Test fun stopScreenKeepsAllForegroundPackagesForPauseAndCallDetection() {
+        assertNull(
+            LockServicePolicy.packageNames(
+                stopEnabled = true,
+                trackForeground = false,
+                blocked = setOf("com.example.blocked"),
+                guarded = setOf("com.android.settings"),
+                callPackages = setOf("com.android.phone")
+            )
+        )
     }
 }
