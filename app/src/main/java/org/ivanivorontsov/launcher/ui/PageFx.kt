@@ -78,9 +78,10 @@ fun Modifier.pageEffect(effect: PageEffect, pager: PagerState, page: Int, itemsD
  * when swiping backwards as well as forwards.
  */
 private fun Modifier.zIndexFor(pager: PagerState, page: Int, effect: PageEffect): Modifier {
-    // For Accordion, zIndex = position - page. The shared position term cannot change the
-    // relative order of sibling pages, so use a static parent-data value and skip per-frame layout.
-    if (effect == PageEffect.ACCORDION) {
+    // For Accordion, Stack and Depth, zIndex = position - page. The shared position term
+    // cannot change the relative order of sibling pages, so use static parent data and skip
+    // the placement pass on every pointer movement.
+    if (effect == PageEffect.ACCORDION || effect == PageEffect.STACK || effect == PageEffect.DEPTH) {
         return this.zIndex(PageFxMath.stablePageZIndex(page))
     }
     return this.then(Modifier.layout { m, c ->
