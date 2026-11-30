@@ -7,7 +7,7 @@ concurrency:
 
 on:
   push:
-    branches: [main, release/1.4.8, release/1.4.14, release/1.4.16, release/1.4.17, release/1.4.18, release/1.4.19]
+    branches: [main, release/1.4.8, release/1.4.14, release/1.4.16, release/1.4.17, release/1.4.18, release/1.4.19, release/1.4.20]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -54,6 +54,9 @@ jobs:
           elif [[ "$GITHUB_REF" == "refs/heads/release/1.4.19" ]]; then
             VERSION_NAME=1.4.19
             VERSION_CODE=1590
+          elif [[ "$GITHUB_REF" == "refs/heads/release/1.4.20" ]]; then
+            VERSION_NAME=1.4.20
+            VERSION_CODE=1600
           else
             VERSION_NAME=1.0.${GITHUB_RUN_NUMBER}-ci
             VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
@@ -91,7 +94,7 @@ jobs:
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           mkdir -p dist
-          if [[ "$GITHUB_REF" == "refs/heads/release/1.4.8" || "$GITHUB_REF" == "refs/heads/release/1.4.14" || "$GITHUB_REF" == "refs/heads/release/1.4.16" || "$GITHUB_REF" == "refs/heads/release/1.4.17" || "$GITHUB_REF" == "refs/heads/release/1.4.18" || "$GITHUB_REF" == "refs/heads/release/1.4.19" || "$GITHUB_REF" == refs/tags/v* ]]; then
+          if [[ "$GITHUB_REF" == "refs/heads/release/1.4.8" || "$GITHUB_REF" == "refs/heads/release/1.4.14" || "$GITHUB_REF" == "refs/heads/release/1.4.16" || "$GITHUB_REF" == "refs/heads/release/1.4.17" || "$GITHUB_REF" == "refs/heads/release/1.4.18" || "$GITHUB_REF" == "refs/heads/release/1.4.19" || "$GITHUB_REF" == "refs/heads/release/1.4.20" || "$GITHUB_REF" == refs/tags/v* ]]; then
             ./gradlew --stacktrace assembleFullRelease assembleNowisdomRelease assembleLightRelease
             cp app/build/outputs/apk/full/release/app-full-release.apk "dist/SuperSmart-${VERSION_NAME}-full.apk"
             cp app/build/outputs/apk/nowisdom/release/app-nowisdom-release.apk "dist/SuperSmart-${VERSION_NAME}-bez-mudrosti.apk"
@@ -206,4 +209,17 @@ jobs:
             gh release upload "$TAG" dist/*.apk dist/SHA256SUMS --clobber
           else
             gh release create "$TAG" dist/*.apk dist/SHA256SUMS --title "СуперСмарт 1.4.19" --notes "$NOTES" --target "$GITHUB_SHA"
+          fi
+      # Restore a stable high refresh mode while retaining the accessibility-service fix.
+      - name: Publish SuperSmart 1.4.20 release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/release/1.4.20'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=v1.4.20
+          NOTES="Возвращена стабильная политика высокой частоты обновления, проверенная в 1.4.15: запрашивается максимальный режим дисплея при текущем разрешении, непосредственно для ComposeView и окна. На Android 15/16 отключены frame-rate power-savings balancing и touch boost, которые приводили к переключениям 60 Гц в покое и 120 Гц при касании. Сохранено исправление 1.4.19 для AccessibilityService: глобальный поток TYPE_WINDOW_CONTENT_CHANGED не запрашивается, родительский режим обрабатывает смену окон. Счётчик измеряет перелистывание страниц. Выпущены Full, без Мудрости и Лёгкий варианты."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.apk dist/SHA256SUMS --clobber
+          else
+            gh release create "$TAG" dist/*.apk dist/SHA256SUMS --title "СуперСмарт 1.4.20" --notes "$NOTES" --target "$GITHUB_SHA"
           fi

@@ -238,18 +238,34 @@ object Device {
     fun applyRefreshRate(window: Window, high: Boolean) {
         val decor = window.decorView
         val display = decor.display ?: windowManagerDisplay(window)
+        val best = if (high && display != null) bestMode(display) else null
+        val selection = RefreshRatePolicy.select(high, best?.id ?: 0, best?.rate ?: 0f)
+
+        // Restore the exact highest mode at the current resolution, as in 1.4.15.
+        // On Android 15/16 this also avoids the power-balanced 60 Hz idle / touch-boost
+        // 120 Hz oscillation introduced in 1.4.18.
+        val lp = window.attributes
+        val needsUpdate = lp.preferredDisplayModeId != selection.modeId ||
+            kotlin.math.abs(lp.preferredRefreshRate - selection.rate) > 0.1f
+        if (needsUpdate) {
+            lp.preferredDisplayModeId = selection.modeId
+            lp.preferredRefreshRate = selection.rate
+            window.attributes = lp
+            if (display != null) {
+                logRefresh(
+                    if (selection.rate > 1f) "request ${fmtHz(selection.rate)} mode ${selection.modeId}"
+                    else "no refresh preference",
+                    display
+                )
+            }
+        }
 
         if (Build.VERSION.SDK_INT >= 35) {
-            // The HIGH category is only a qualitative vote. When the user explicitly enables
-            // high refresh, request the actual highest mode supported at the current resolution
-            // (e.g. 144 Hz on realme 15 5G) on the ComposeView that draws the launcher.
-            val desiredRate = if (high && display != null) bestMode(display)?.rate ?: 0f else 0f
             val requested = when {
-                !high -> View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE.toFloat()
-                desiredRate > 1f -> desiredRate
-                else -> View.REQUESTED_FRAME_RATE_CATEGORY_HIGH.toFloat()
+                selection.rate > 1f -> selection.rate
+                high -> View.REQUESTED_FRAME_RATE_CATEGORY_HIGH.toFloat()
+                else -> View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE.toFloat()
             }
-
             val content = decor.findViewById<View>(android.R.id.content)
             val composeViews = content?.let { requestComposeFrameRate(it, requested) } ?: 0
             if (composeViews == 0) {
@@ -259,48 +275,18 @@ object Device {
                 requestFrameRate(decor, View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE.toFloat())
             }
 
-            // API 34+ preferredRefreshRate expresses a rate preference without pinning a
-            // Display.Mode (and therefore without tying the request to another resolution).
-            val targetRate = if (high) desiredRate else 0f
-            val lp = window.attributes
-            val needsUpdate = lp.preferredDisplayModeId != 0 ||
-                kotlin.math.abs(lp.preferredRefreshRate - targetRate) > 0.1f
-            if (needsUpdate) {
-                lp.preferredDisplayModeId = 0
-                lp.preferredRefreshRate = targetRate
-                window.attributes = lp
-                if (display != null) {
-                    logRefresh(
-                        if (high && targetRate > 1f) "prefer ${fmtHz(targetRate)} (ComposeView + window)"
-                        else "no refresh preference",
-                        display
-                    )
-                }
-            }
-
-            // Keep Android's adaptive power policy and touch boost; the explicit rate is a
-            // preference while content is drawing, not a permanent 144 Hz lock.
+            // Keep the display rate stable through the entire fling. In particular, do not
+            // ask Android/ColorOS to downshift while idle or boost only during finger contact.
             runCatching {
-                if (!window.isFrameRatePowerSavingsBalanced()) {
-                    window.setFrameRatePowerSavingsBalanced(true)
-                }
-                if (!window.getFrameRateBoostOnTouchEnabled()) {
-                    window.setFrameRateBoostOnTouchEnabled(true)
+                if (window.isFrameRatePowerSavingsBalanced() != selection.powerSavingsBalanced) {
+                    window.setFrameRatePowerSavingsBalanced(selection.powerSavingsBalanced)
                 }
             }
-            return
-        }
-
-        if (display == null) return
-        val desiredRate = if (high) bestMode(display)?.rate ?: 0f else 0f
-        val lp = window.attributes
-        val needsUpdate = lp.preferredDisplayModeId != 0 ||
-            kotlin.math.abs(lp.preferredRefreshRate - desiredRate) > 0.1f
-        if (needsUpdate) {
-            lp.preferredDisplayModeId = 0
-            lp.preferredRefreshRate = desiredRate
-            window.attributes = lp
-            logRefresh(if (high && desiredRate > 0f) "prefer ${fmtHz(desiredRate)}" else "no refresh preference", display)
+            runCatching {
+                if (window.getFrameRateBoostOnTouchEnabled() != selection.touchBoost) {
+                    window.setFrameRateBoostOnTouchEnabled(selection.touchBoost)
+                }
+            }
         }
     }
 
@@ -369,7 +355,7 @@ object Device {
         d.supportedModes.maxOf { it.refreshRate }
     } catch (_: Exception) { 60f }
 
-    private data class RatePick(val rate: Float, val w: Int, val h: Int)
+    private data class RatePick(val id: Int, val rate: Float, val w: Int, val h: Int)
 
     @Volatile private var refreshPick: RatePick? = null
 
@@ -384,7 +370,7 @@ object Device {
         val best = display.supportedModes
             .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
             .maxByOrNull { it.refreshRate } ?: return null
-        return RatePick(best.refreshRate, cur.physicalWidth, cur.physicalHeight).also { refreshPick = it }
+        return RatePick(best.modeId, best.refreshRate, cur.physicalWidth, cur.physicalHeight).also { refreshPick = it }
     }
 
     private fun logRefresh(request: String, display: Display) {
