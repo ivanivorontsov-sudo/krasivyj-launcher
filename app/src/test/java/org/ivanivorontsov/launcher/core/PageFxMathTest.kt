@@ -109,6 +109,18 @@ class PageFxMathTest {
         assertEquals(0f, slide.translationX, 0f)
         assertTrue("cylinder falls back to a vertical slide, ty=${slide.translationY}", kotlin.math.abs(slide.translationY + 0.4f * h) < 0.5f)
     }
+    @Test fun accordionStableSiblingOrderMatchesDynamicOrderDuringSwipe() {
+        val stableOld = PageFxMath.stablePageZIndex(0)
+        val stableIncoming = PageFxMath.stablePageZIndex(1)
+        assertTrue(stableOld > stableIncoming)
+
+        for (position in listOf(0.05f, 0.2f, 0.5f, 0.8f, 0.95f)) {
+            val oldPage = PageFxMath.zIndex(PageEffect.ACCORDION, -position)
+            val incomingPage = PageFxMath.zIndex(PageEffect.ACCORDION, 1f - position)
+            assertTrue("static order must match dynamic order at $position", oldPage > incomingPage)
+        }
+    }
+
     @Test fun accordionKeepsDirectionalDepthAtTheMidpoint() {
         val incoming = PageFxMath.zIndex(PageEffect.ACCORDION, -0.5f)
         val outgoing = PageFxMath.zIndex(PageEffect.ACCORDION, 0.5f)
