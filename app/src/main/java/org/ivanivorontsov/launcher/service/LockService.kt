@@ -28,10 +28,14 @@ class LockService : AccessibilityService() {
         e ?: return
         val pkg = e.packageName?.toString() ?: return
         val isState = e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        val isContent = e.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+
         if (isState && pkg != "com.android.systemui" && pkg !in ime) {
             StopGuard.lastForeground = pkg
             ForegroundClock.note(pkg)
         }
+
+        // Fast path: forbidden apps are handled without touching the accessibility node tree.
         if (isState && StopGuard.isForbidden(pkg)) {
             val now = SystemClock.uptimeMillis()
             if (now - lastHome > 400) {
@@ -41,58 +45,90 @@ class LockService : AccessibilityService() {
             }
             return
         }
-        val v = StopGuard.view.value
-        if (v.enabled && StopGuard.store.settings.strictMode && pkg in GUARDED_PKGS) {
-            val now = SystemClock.uptimeMillis()
-            if (!isState && now - lastScan < 250) return
-            lastScan = now
-            // Class-name hit does not need a node walk, and must not run for any package but Settings.
-            if (isSettingsDeviceAdminPage(pkg, e.className, "")) {
-                performGlobalAction(GLOBAL_ACTION_HOME)
-                StopGuard.store.log(org.ivanivorontsov.launcher.stop.core.HistoryEntry.TAMPER, "Попытка открыть управление администратором устройства")
-                return
-            }
-            val root = runCatching { rootInActiveWindow }.getOrNull() ?: return
 
-            // Title fallback only on com.android.settings. Other guarded packages are not kicked for this.
-            if (pkg == "com.android.settings" && isSettingsDeviceAdminPage(pkg, null, deviceAdminTitle(root))) {
-                performGlobalAction(GLOBAL_ACTION_HOME)
-                StopGuard.store.log(org.ivanivorontsov.launcher.stop.core.HistoryEntry.TAMPER, "Попытка открыть управление администратором устройства")
-                return
-            }
+        val state = StopGuard.view.value
+        if (!state.enabled || !StopGuard.store.settings.strictMode || pkg !in GUARDED_PKGS) return
+        if (!isState && !isContent) return
 
-            if (now > grantUntil && isSensitive(root)) {
-                performGlobalAction(GLOBAL_ACTION_BACK)
-                StopGuard.store.log(org.ivanivorontsov.launcher.stop.core.HistoryEntry.TAMPER, "Попытка открыть защищённую страницу настроек")
-            }
+        val now = SystemClock.uptimeMillis()
+
+        // Permission/device-admin flows are explicitly opened by the user. Do no node-tree work
+        // while this grace window is active; this also allows the Device Admin confirmation page.
+        if (now <= grantUntil) return
+
+        // Window-state changes are infrequent; coalesce content-change events because Android
+        // warns that every accessibility notification crosses an expensive IPC boundary.
+        if (isContent && now - lastScan < CONTENT_SCAN_INTERVAL_MS) return
+        if (isState && now - lastScan < STATE_SCAN_INTERVAL_MS) return
+        lastScan = now
+
+        // A class-name hit needs no view-tree traversal.
+        if (isSettingsDeviceAdminPage(pkg, e.className, "")) {
+            kickToHome("Попытка открыть управление администратором устройства")
+            return
+        }
+
+        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return
+        val signals = inspectPage(root)
+
+        if (pkg == "com.android.settings" && signals.deviceAdmin) {
+            kickToHome("Попытка открыть управление администратором устройства")
+            return
+        }
+
+        if (signals.sensitive) {
+            performGlobalAction(GLOBAL_ACTION_BACK)
+            StopGuard.store.log(
+                org.ivanivorontsov.launcher.stop.core.HistoryEntry.TAMPER,
+                "Попытка открыть защищённую страницу настроек"
+            )
         }
     }
 
-    private fun isSensitive(root: AccessibilityNodeInfo): Boolean {
+    private fun kickToHome(detail: String) {
+        performGlobalAction(GLOBAL_ACTION_HOME)
+        StopGuard.store.log(org.ivanivorontsov.launcher.stop.core.HistoryEntry.TAMPER, detail)
+    }
+
+    private data class PageSignals(
+        var deviceAdmin: Boolean = false,
+        var sensitive: Boolean = false
+    )
+
+    /** One bounded pass over the page, instead of walking the same tree twice per event. */
+    private fun inspectPage(root: AccessibilityNodeInfo): PageSignals {
         val label = runCatching { getString(applicationInfo.labelRes) }.getOrDefault("СуперСмарт")
-        var hit = false
-        walk(root, 0) { t ->
-            if (t.contains(label, ignoreCase = true) || t.contains("Стоп-экран", ignoreCase = true) || DEV_TITLES.any { t.equals(it, ignoreCase = true) }) hit = true
-            hit
-        }
-        return hit
-    }
+        val signals = PageSignals()
+        var visited = 0
 
-    private fun deviceAdminTitle(root: AccessibilityNodeInfo): String {
-        val buf = StringBuilder()
-        walk(root, 0) { t ->
-            buf.append('\n').append(t)
-            false
-        }
-        return buf.toString()
-    }
+        fun visit(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > MAX_NODE_DEPTH || visited >= MAX_PAGE_NODES ||
+                (signals.deviceAdmin && signals.sensitive)
+            ) return
 
-    private fun walk(n: AccessibilityNodeInfo?, depth: Int, f: (String) -> Boolean): Boolean {
-        if (n == null || depth > 30) return false
-        val t = (n.text?.toString() ?: "") + " " + (n.contentDescription?.toString() ?: "")
-        if (t.isNotBlank() && f(t.trim())) return true
-        for (i in 0 until n.childCount) if (walk(n.getChild(i), depth + 1, f)) return true
-        return false
+            visited++
+            val text = ((node.text?.toString() ?: "") + " " +
+                (node.contentDescription?.toString() ?: "")).trim()
+
+            if (text.isNotEmpty()) {
+                if (!signals.deviceAdmin) {
+                    signals.deviceAdmin = DEVICE_ADMIN_TITLES.any { text.contains(it, ignoreCase = true) }
+                }
+                if (!signals.sensitive) {
+                    signals.sensitive = text.contains(label, ignoreCase = true) ||
+                        text.contains("Стоп-экран", ignoreCase = true) ||
+                        DEV_TITLES.any { text.equals(it, ignoreCase = true) }
+                }
+            }
+
+            for (i in 0 until node.childCount) {
+                visit(node.getChild(i), depth + 1)
+                if ((signals.deviceAdmin && signals.sensitive) || visited >= MAX_PAGE_NODES) break
+            }
+        }
+
+        visit(root, 0)
+        return signals
     }
 
     override fun onInterrupt() {}
@@ -102,6 +138,10 @@ class LockService : AccessibilityService() {
         val isEnabled: Boolean get() = instance != null
         /** Until then (uptime) strict mode leaves the settings pages open: the user is granting a permission. */
         @Volatile var grantUntil = 0L
+        private const val CONTENT_SCAN_INTERVAL_MS = 750L
+        private const val STATE_SCAN_INTERVAL_MS = 150L
+        private const val MAX_PAGE_NODES = 180
+        private const val MAX_NODE_DEPTH = 18
         fun lock(): Boolean = Build.VERSION.SDK_INT >= 28 && instance?.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) == true
         fun notifications(): Boolean = instance?.performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS) == true
 
