@@ -109,4 +109,12 @@ class PageFxMathTest {
         assertEquals(0f, slide.translationX, 0f)
         assertTrue("cylinder falls back to a vertical slide, ty=${slide.translationY}", kotlin.math.abs(slide.translationY + 0.4f * h) < 0.5f)
     }
+    @Test fun accordionKeepsDirectionalDepthAtTheMidpoint() {
+        val incoming = PageFxMath.zIndex(PageEffect.ACCORDION, -0.5f)
+        val outgoing = PageFxMath.zIndex(PageEffect.ACCORDION, 0.5f)
+        assertTrue("incoming page must remain above outgoing page", incoming > outgoing)
+        assertEquals(0.5f, incoming, 0f)
+        assertEquals(-0.5f, outgoing, 0f)
+    }
+
 }
