@@ -158,7 +158,8 @@ object StopGuard {
             previousState,
             TickInput(
                 SystemClock.elapsedRealtime(), nowWall, zone, autoTime, counting,
-                absoluteUsageMs = absoluteUsage
+                absoluteUsageMs = absoluteUsage,
+                absoluteUsagePeriodStart = cachedUsagePeriodStart.takeIf { absoluteUsage != null }
             )
         )
         store.state = r.state
