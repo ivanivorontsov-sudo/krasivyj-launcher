@@ -281,4 +281,21 @@ class EngineTest {
         assertTrue(afterMidnight.events.any { it is EngineEvent.PeriodReset })
     }
 
+    @Test fun closesUnlockedIntervalAtScreenOffAndDoesNotCountLockedTime() {
+        val start = wall(2026, 9, 28, 10, 0)
+        var state = GuardState()
+        state = Engine.step(Settings(), state, TickInput(1_000L, start, zone, true, true)).state
+        // Screen turns off: this tick must count the interval that just ended while it was on.
+        state = Engine.step(Settings(), state, TickInput(16_000L, start + 15_000L, zone, true, false)).state
+        assertEquals(15_000L, state.usedMs)
+        // The screen remains off / keyguard locked.
+        state = Engine.step(Settings(), state, TickInput(76_000L, start + 75_000L, zone, true, false)).state
+        assertEquals(15_000L, state.usedMs)
+        // Unlocking starts a new interval; time spent on the lock screen is not counted.
+        state = Engine.step(Settings(), state, TickInput(86_000L, start + 85_000L, zone, true, true)).state
+        assertEquals(15_000L, state.usedMs)
+        state = Engine.step(Settings(), state, TickInput(96_000L, start + 95_000L, zone, true, true)).state
+        assertEquals(25_000L, state.usedMs)
+    }
+
 }
