@@ -344,7 +344,7 @@ private fun MainPage(go: (Page) -> Unit) {
                 !view.enabled -> "Выключен: все приложения на месте."
                 view.paused -> "Пауза" + (if (view.pauseUntil > 0) " до " + SimpleDateFormat("HH:mm", Locale("ru")).format(Date(view.pauseUntil)) else "") + ". На экране только разрешённые приложения, телефон и SMS."
                 view.remainingMs != null -> "Сегодня за экраном: ${StopGuard.fmt(view.usedMs)}, осталось ${StopGuard.fmt(view.remainingMs!!)}. Скрыто приложений: ${view.hidden.size}."
-                else -> "Скрыто приложений: ${view.hidden.size}. Лимит и расписание выключены."
+                else -> "Сегодня за экраном: ${StopGuard.fmt(view.usedMs)}. Скрыто приложений: ${view.hidden.size}. Лимит и расписание выключены."
             })
             Info("Все темы, шрифты, эффекты и расстановка работают как обычно — просто запрещённых приложений нет ни на экране, ни в меню, ни в поиске.")
         } }
