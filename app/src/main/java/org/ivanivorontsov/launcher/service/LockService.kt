@@ -2,6 +2,8 @@ package org.ivanivorontsov.launcher.service
 
 import android.accessibilityservice.AccessibilityService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -17,6 +19,7 @@ import org.ivanivorontsov.launcher.stop.StopGuard
  * It reads only the package name of the front window, plus page text of the system Settings in strict mode.
  */
 class LockService : AccessibilityService() {
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var lastHome = 0L
     private var lastScan = 0L
     private var lastStateScan = 0L
@@ -40,6 +43,10 @@ class LockService : AccessibilityService() {
      * per-app digit counter is enabled.
      */
     private fun refreshEventSubscription() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { refreshEventSubscription() }
+            return
+        }
         val stopEnabled = runCatching { StopGuard.view.value.enabled }.getOrDefault(false)
         val strict = stopEnabled && runCatching { StopGuard.store.settings.strictMode }.getOrDefault(false)
         val config = runCatching { org.ivanivorontsov.launcher.LauncherApp.instance.store.config.value }.getOrNull()
