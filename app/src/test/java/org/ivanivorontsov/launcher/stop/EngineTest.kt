@@ -193,4 +193,42 @@ class EngineTest {
         val d = Engine.nextWakeDelay(s, st, wall(2026, 9, 28, 10, 0), zone, true)
         assertEquals(5 * 60_000L, d)
     }
+    @Test fun absoluteUsageRecoversLongGapsWithoutDoubleCounting() {
+        val settings = Settings(limitMinutes = 180, warningsEnabled = false)
+        val start = wall(2026, 9, 28, 10, 0)
+        var state = GuardState()
+        val first = Engine.step(
+            settings, state,
+            TickInput(1_000L, start, zone, true, true, absoluteUsageMs = 15 * 60_000L)
+        )
+        state = first.state
+        assertEquals(15 * 60_000L, state.usedMs)
+
+        // The launcher process was suspended for hours. The system event total is authoritative;
+        // the old two-minute tick cap must not discard the interval or add a second copy.
+        val next = Engine.step(
+            settings, state,
+            TickInput(4 * 3_600_000L + 1_000L, start + 4 * 3_600_000L, zone, true, true,
+                absoluteUsageMs = 95 * 60_000L)
+        )
+        assertEquals(95 * 60_000L, next.state.usedMs)
+    }
+
+    @Test fun absoluteUsageKeepsUpdatingAfterDailyLimitIsReached() {
+        val settings = Settings(limitMinutes = 60, warningsEnabled = false)
+        val start = wall(2026, 9, 28, 10, 0)
+        val first = Engine.step(
+            settings, GuardState(),
+            TickInput(1_000L, start, zone, true, true, absoluteUsageMs = 61 * 60_000L)
+        )
+        assertTrue(first.state.locked)
+        val next = Engine.step(
+            settings, first.state,
+            TickInput(61 * 60_000L + 1_000L, start + 61 * 60_000L, zone, true, true,
+                absoluteUsageMs = 70 * 60_000L)
+        )
+        assertEquals(70 * 60_000L, next.state.usedMs)
+        assertTrue(next.state.locked)
+    }
+
 }
