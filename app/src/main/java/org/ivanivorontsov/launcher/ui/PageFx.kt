@@ -54,7 +54,14 @@ fun Modifier.pageEffect(effect: PageEffect, pager: PagerState, page: Int, itemsD
             fx.perItem() && itemsDoIt && !vertical -> this.zIndexFor(pager, page, fx)
             fx == PageEffect.WAVE && !vertical -> this
             else -> this.zIndexFor(pager, page, fx).graphicsLayer {
-                applyTransform(PageFxMath.pageTransform(fx, page - pager.position(), size.width, size.height, vertical))
+                val offset = page - pager.position()
+                if (fx == PageEffect.ACCORDION && !vertical) {
+                    // Accordion's transform is trivial; write the RenderNode properties directly.
+                    // This avoids allocating a PageTransform object for every page on every frame.
+                    applyAccordionLayer(offset)
+                } else {
+                    applyTransform(PageFxMath.pageTransform(fx, offset, size.width, size.height, vertical))
+                }
             }
         }
     }
@@ -104,6 +111,22 @@ private fun GraphicsLayerScope.applyTransform(t: PageFxMath.PageTransform) {
     transformOrigin = TransformOrigin(t.originX, t.originY)
     cameraDistance = t.cameraDistanceFactor * density
     compositingStrategy = if (t.modulateAlpha) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto
+}
+
+/** Allocation-free hot path for the full-screen accordion page effect. */
+private fun GraphicsLayerScope.applyAccordionLayer(offset: Float) {
+    resetLayer()
+    if (PageFxMath.isOffscreen(offset)) {
+        alpha = 0f
+        translationX = if (offset > 0f) size.width else -size.width
+        return
+    }
+    if (PageFxMath.isSettled(offset)) return
+
+    val fraction = abs(offset).coerceAtMost(1f)
+    transformOrigin = TransformOrigin(if (offset < 0f) 1f else 0f, 0.5f)
+    scaleX = (1f - fraction).coerceIn(0f, 1f)
+    alpha = 1f - 0.3f * fraction
 }
 
 internal fun GraphicsLayerScope.pageLayer(effect: PageEffect, o: Float) {
