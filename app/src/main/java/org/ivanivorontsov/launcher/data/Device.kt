@@ -22,6 +22,8 @@ import android.util.Log
 import android.view.Display
 import android.view.Window
 import android.view.View
+import android.view.ViewGroup
+import androidx.compose.ui.platform.ComposeView
 import android.animation.ValueAnimator
 import org.ivanivorontsov.launcher.service.LockService
 
@@ -191,6 +193,28 @@ object Device {
     }
     fun uninstall(ctx: Context, pkg: String) { tryStart(ctx, Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg"))) }
 
+    /** Apply API 35+ frame-rate preferences only to the View that actually redraws. */
+    private fun requestFrameRate(view: View, requested: Float) {
+        val current = runCatching { view.getRequestedFrameRate() }.getOrNull()
+        if (current == null || kotlin.math.abs(current - requested) > 0.01f) {
+            runCatching { view.setRequestedFrameRate(requested) }
+        }
+    }
+
+    /** Returns the number of Compose roots updated; requests are not inherited by child Views. */
+    private fun requestComposeFrameRate(root: View, requested: Float): Int {
+        if (root is ComposeView) {
+            requestFrameRate(root, requested)
+            return 1
+        }
+        if (root !is ViewGroup) return 0
+        var updated = 0
+        for (index in 0 until root.childCount) {
+            updated += requestComposeFrameRate(root.getChildAt(index), requested)
+        }
+        return updated
+    }
+
     /** Sets a generated theme image as the phone wallpaper; on Android 12+ the system re-derives its accent colours from it. */
     fun setSystemWallpaper(ctx: Context, bmp: Bitmap): Boolean = try {
         val wm = WallpaperManager.getInstance(ctx)
@@ -221,9 +245,16 @@ object Device {
                 View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE.toFloat()
             }
 
-            val current = runCatching { decor.getRequestedFrameRate() }.getOrNull()
-            if (current == null || kotlin.math.abs(current - requested) > 0.01f) {
-                runCatching { decor.setRequestedFrameRate(requested) }
+            // Compose draws and invalidates its own ComposeView. View frame-rate requests do
+            // not propagate from DecorView into child views, so request HIGH on the actual
+            // Compose surface rather than only on the window container.
+            val content = decor.findViewById<View>(android.R.id.content)
+            val composeViews = content?.let { requestComposeFrameRate(it, requested) } ?: 0
+            if (composeViews == 0) {
+                requestFrameRate(decor, requested)
+            } else {
+                // Do not leave a second, stale preference on the parent ViewGroup.
+                requestFrameRate(decor, View.REQUESTED_FRAME_RATE_CATEGORY_NO_PREFERENCE.toFloat())
             }
 
             // Do not turn off ARR's balancing. Touch boost remains enabled for swipe gestures.
