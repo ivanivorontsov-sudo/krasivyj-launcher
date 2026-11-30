@@ -19,6 +19,8 @@ import org.ivanivorontsov.launcher.stop.StopGuard
 class LockService : AccessibilityService() {
     private var lastHome = 0L
     private var lastScan = 0L
+    private var lastStateScan = 0L
+    private var lastStateWindow = ""
     private val ime by lazy { runCatching { getSystemService(android.view.inputmethod.InputMethodManager::class.java).inputMethodList.map { it.packageName }.toSet() }.getOrDefault(emptySet()) }
 
     override fun onServiceConnected() { instance = this }
@@ -56,10 +58,15 @@ class LockService : AccessibilityService() {
         // while this grace window is active; this also allows the Device Admin confirmation page.
         if (now <= grantUntil) return
 
-        // Window-state changes are infrequent; coalesce content-change events because Android
-        // warns that every accessibility notification crosses an expensive IPC boundary.
+        // Window-state changes are inspected once per distinct window class. Content changes are
+        // coalesced more aggressively; AccessibilityService notifications cross an expensive IPC boundary.
         if (isContent && now - lastScan < CONTENT_SCAN_INTERVAL_MS) return
-        if (isState && now - lastScan < STATE_SCAN_INTERVAL_MS) return
+        if (isState) {
+            val windowKey = "$pkg|${e.className ?: ""}"
+            if (windowKey == lastStateWindow && now - lastStateScan < STATE_WINDOW_RESCAN_MS) return
+            lastStateWindow = windowKey
+            lastStateScan = now
+        }
         lastScan = now
 
         // A class-name hit needs no view-tree traversal.
@@ -139,7 +146,7 @@ class LockService : AccessibilityService() {
         /** Until then (uptime) strict mode leaves the settings pages open: the user is granting a permission. */
         @Volatile var grantUntil = 0L
         private const val CONTENT_SCAN_INTERVAL_MS = 750L
-        private const val STATE_SCAN_INTERVAL_MS = 150L
+        private const val STATE_WINDOW_RESCAN_MS = 2_000L
         private const val MAX_PAGE_NODES = 180
         private const val MAX_NODE_DEPTH = 18
         fun lock(): Boolean = Build.VERSION.SDK_INT >= 28 && instance?.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) == true
