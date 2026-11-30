@@ -86,12 +86,12 @@ object StopGuard {
     private val loop = Runnable { tick(); schedule() }
     private fun schedule() {
         h.removeCallbacks(loop)
-        val s = store.settings
-        // Poll while the screen is active to enforce the configured limit promptly.
-        // Screen-off duration is reconstructed from Android's event history on the next wake/unlock.
-        if (store.enabled && (s.limitEnabled || s.scheduleEnabled) &&
-            ctx.getSystemService(PowerManager::class.java).isInteractive
-        ) h.postDelayed(loop, TICK_MS)
+        // While Stop Screen is enabled, keep its daily usage counter current even when
+        // the optional limit and schedule are off. Screen-off time is reconstructed from
+        // Android's event history on the next wake/unlock.
+        if (store.enabled && ctx.getSystemService(PowerManager::class.java).isInteractive) {
+            h.postDelayed(loop, TICK_MS)
+        }
     }
 
     /**
