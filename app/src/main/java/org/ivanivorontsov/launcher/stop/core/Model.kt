@@ -66,6 +66,8 @@ data class GuardState(
     val periodEnd: Long = 0,
     val usedMs: Long = 0,
     val lastTickElapsed: Long = 0,
+    /** Whether the previous tick's interval was screen-on and unlocked (fallback accounting). */
+    val lastTickCounting: Boolean = false,
     val bonusMs: Long = 0,
     val unlockedRestOfPeriod: Boolean = false,
     val firedWarnings: Set<Int> = emptySet(),
@@ -78,7 +80,7 @@ data class GuardState(
     fun toJson(): JSONObject = JSONObject().apply {
         put("anchorWall", anchorWall); put("anchorElapsed", anchorElapsed); put("lastTrusted", lastTrusted)
         put("periodStart", periodStart); put("periodEnd", periodEnd); put("usedMs", usedMs)
-        put("lastTickElapsed", lastTickElapsed); put("bonusMs", bonusMs)
+        put("lastTickElapsed", lastTickElapsed); put("lastTickCounting", lastTickCounting); put("bonusMs", bonusMs)
         put("unlockedRestOfPeriod", unlockedRestOfPeriod)
         put("firedWarnings", JSONArray(firedWarnings.sorted()))
         put("scheduleOverrideUntil", scheduleOverrideUntil)
@@ -92,6 +94,7 @@ data class GuardState(
             lastTrusted = o.optLong("lastTrusted"),
             periodStart = o.optLong("periodStart"), periodEnd = o.optLong("periodEnd"),
             usedMs = o.optLong("usedMs"), lastTickElapsed = o.optLong("lastTickElapsed"),
+            lastTickCounting = o.optBoolean("lastTickCounting", false),
             bonusMs = o.optLong("bonusMs"), unlockedRestOfPeriod = o.optBoolean("unlockedRestOfPeriod"),
             firedWarnings = o.optJSONArray("firedWarnings")?.let { a -> (0 until a.length()).map { a.getInt(it) }.toSet() } ?: emptySet(),
             scheduleOverrideUntil = o.optLong("scheduleOverrideUntil"),
