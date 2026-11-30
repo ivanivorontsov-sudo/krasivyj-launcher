@@ -43,21 +43,10 @@ internal object ScreenUsageTracker {
         return runCatching {
             val manager = context.getSystemService(UsageStatsManager::class.java)
             val queryBegin = (begin - LOOKBACK_MS).coerceAtLeast(0L)
-            val usage = if (Build.VERSION.SDK_INT >= 35) {
-                // Android 15+: ask the system only for the four global state transitions we use.
-                manager.queryEvents(
-                    android.app.usage.UsageEventsQuery.Builder(queryBegin, end)
-                        .setEventTypes(
-                            UsageEvents.Event.SCREEN_INTERACTIVE,
-                            UsageEvents.Event.SCREEN_NON_INTERACTIVE,
-                            UsageEvents.Event.KEYGUARD_SHOWN,
-                            UsageEvents.Event.KEYGUARD_HIDDEN
-                        )
-                        .build()
-                )
-            } else {
-                manager.queryEvents(queryBegin, end)
-            } ?: return null
+            // Use the long-standing public query overload on every Android version, including
+            // API 35/36. It is supported by vendor UsageStatsService implementations as well;
+            // filter to global transitions locally and never store package/activity names.
+            val usage = manager.queryEvents(queryBegin, end) ?: return null
 
             val selected = ArrayList<ScreenUsageCalc.Event>()
             val event = UsageEvents.Event()
