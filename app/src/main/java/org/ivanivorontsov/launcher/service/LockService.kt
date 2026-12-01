@@ -1,55 +1,52 @@
 package org.ivanivorontsov.launcher.service
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.app.role.RoleManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import org.ivanivorontsov.launcher.stop.StopGuard
+import org.ivanivorontsov.launcher.ui.MainActivity
 
 /**
- * Optional accessibility service of Уют:
- *  • double-tap to lock and opening the notification shade;
- *  • «Стоп-экран» (1.2): when a forbidden app comes to the front by any route (notification, recents, another app,
- *    a shortcut), it is sent HOME — and home is Уют itself, so there is no pause pop-up and no other launcher;
- *  • strict mode: closes the system settings pages that could switch the protection off (Уют's app info,
- *    accessibility, default-home picker, developer options) — the same check ScreenLimit uses.
- * It reads only the package name of the front window, plus page text of the system Settings in strict mode.
+ * Accessibility protection for Stop Screen.
+ * Blocked apps are sent back to SuperSmart itself, not blindly to the system HOME target:
+ * that remains reliable even if the device's default launcher was changed outside SuperSmart.
  */
 class LockService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastHome = 0L
-    private val ime by lazy { runCatching { getSystemService(android.view.inputmethod.InputMethodManager::class.java).inputMethodList.map { it.packageName }.toSet() }.getOrDefault(emptySet()) }
+    private val ime by lazy {
+        runCatching {
+            getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                .inputMethodList.map { it.packageName }.toSet()
+        }.getOrDefault(emptySet())
+    }
 
     override fun onServiceConnected() {
         instance = this
         refreshEventSubscription()
     }
 
-    override fun onUnbind(intent: android.content.Intent?): Boolean {
+    override fun onUnbind(intent: Intent?): Boolean {
         instance = null
         return super.onUnbind(intent)
     }
 
-    /**
-     * Android keeps an enabled AccessibilityService alive even when its feature is switched off.
-     * Change the event subscription itself, not just the callback's early-return condition:
-     * while Stop Screen is off, we need no global window/content event stream unless the optional
-     * per-app digit counter is enabled.
-     */
     private fun refreshEventSubscription() {
         if (Looper.myLooper() != Looper.getMainLooper()) {
             mainHandler.post { refreshEventSubscription() }
             return
         }
         val stopEnabled = runCatching { StopGuard.view.value.enabled }.getOrDefault(false)
-        val strict = stopEnabled && runCatching { StopGuard.store.settings.strictMode }.getOrDefault(false)
         val config = runCatching { org.ivanivorontsov.launcher.LauncherApp.instance.store.config.value }.getOrNull()
         val trackForeground = config?.digitOverlay == true &&
             config.digitMode == org.ivanivorontsov.launcher.core.DigitMode.APP
-        val events = LockServicePolicy.eventTypes(stopEnabled, strict, trackForeground)
+        val events = LockServicePolicy.eventTypes(stopEnabled, trackForeground)
         val packages = LockServicePolicy.packageNames(stopEnabled, trackForeground)
         val info = runCatching { serviceInfo }.getOrNull() ?: return
         val samePackages = if (events == 0) {
@@ -57,9 +54,8 @@ class LockService : AccessibilityService() {
         } else {
             info.packageNames?.toSet() == packages?.toSet()
         }
-        // Window-change notifications are enough for foreground interception and strict-page checks.
-        // 250 ms coalescing avoids an IPC callback for every transient focus event.
-        val timeout = NORMAL_NOTIFICATION_TIMEOUT_MS
+        // While Stop Screen is active, deliver every foreground transition immediately.
+        val timeout = LockServicePolicy.notificationTimeoutMs(stopEnabled, trackForeground)
         if (info.eventTypes == events && samePackages && info.notificationTimeout == timeout) return
 
         info.eventTypes = events
@@ -70,8 +66,6 @@ class LockService : AccessibilityService() {
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
         e ?: return
-        // Never subscribe to, or process, the high-volume global content-change stream.
-        // A window-state event is sufficient to detect foreground apps and protected Settings pages.
         if (e.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
 
         val state = StopGuard.view.value
@@ -81,54 +75,92 @@ class LockService : AccessibilityService() {
         if (!state.enabled && !trackForeground) return
 
         val pkg = e.packageName?.toString() ?: return
-
         if (pkg != "com.android.systemui" && pkg !in ime) {
             if (state.enabled) StopGuard.lastForeground = pkg
             if (trackForeground) ForegroundClock.note(pkg)
         }
-
         if (!state.enabled) return
 
-        // Fast path: forbidden apps are handled without touching the accessibility node tree.
+        // Fast path: no view-tree traversal for ordinary blocked applications.
         if (StopGuard.isForbidden(pkg)) {
-            val now = SystemClock.uptimeMillis()
-            if (now - lastHome > 400) {
-                lastHome = now
-                performGlobalAction(GLOBAL_ACTION_HOME)
-                StopGuard.onIntercepted(pkg)
-            }
+            returnToSuperSmart(pkg)
             return
         }
 
-        if (!StopGuard.store.settings.strictMode || pkg !in GUARDED_PKGS) return
+        val strictMode = runCatching { StopGuard.store.settings.strictMode }.getOrDefault(false)
+        val homePickerCandidate = HomePickerPolicy.isCandidatePackage(pkg)
+        if (!homePickerCandidate && (!strictMode || pkg !in GUARDED_PKGS)) return
 
         val now = SystemClock.uptimeMillis()
+        // The launcher picker is blocked for the entire time Stop Screen is enabled.
+        // The permission grace window does not apply to a default-home selector.
+        if (!homePickerCandidate && now <= grantUntil) return
 
-        // Permission/device-admin flows are explicitly opened by the user. Do no node-tree work
-        // while this grace window is active; this also allows the Device Admin confirmation page.
-        if (now <= grantUntil) return
-
-        // A class-name hit needs no view-tree traversal.
+        // Class-name hits avoid walking the tree. Other pages get one bounded traversal.
         if (isSettingsDeviceAdminPage(pkg, e.className, "")) {
             kickToHome("Попытка открыть управление администратором устройства")
             return
         }
 
-        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return
-        val signals = inspectPage(root)
+        val root = runCatching { rootInActiveWindow }.getOrNull()
+        val signals = inspectPage(root, pkg, e.className)
+
+        if (signals.homePicker) {
+            kickToHome("Заблокирована попытка сменить лаунчер во время Стоп-экрана")
+            return
+        }
 
         if (pkg == "com.android.settings" && signals.deviceAdmin) {
             kickToHome("Попытка открыть управление администратором устройства")
             return
         }
 
-        if (signals.sensitive) {
+        if (strictMode && signals.sensitive) {
             performGlobalAction(GLOBAL_ACTION_BACK)
             StopGuard.store.log(
                 org.ivanivorontsov.launcher.stop.core.HistoryEntry.TAMPER,
                 "Попытка открыть защищённую страницу настроек"
             )
         }
+    }
+
+    private fun returnToSuperSmart(blockedPackage: String) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastHome < INTERCEPT_COOLDOWN_MS) return
+        lastHome = now
+
+        val defaultHome = currentDefaultHomePackage()
+        val returned = if (defaultHome == packageName) {
+            performGlobalAction(GLOBAL_ACTION_HOME)
+        } else {
+            runCatching {
+                startActivity(
+                    Intent(this, MainActivity::class.java).apply {
+                        action = Intent.ACTION_MAIN
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    }
+                )
+                true
+            }.getOrDefault(false)
+        }
+        if (!returned) performGlobalAction(GLOBAL_ACTION_HOME)
+        StopGuard.onIntercepted(blockedPackage)
+    }
+
+    private fun currentDefaultHomePackage(): String? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roles = runCatching {
+                getSystemService(RoleManager::class.java)?.getRoleHolders(RoleManager.ROLE_HOME)
+            }.getOrNull()
+            roles?.firstOrNull()?.let { return it }
+        }
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        return runCatching {
+            packageManager.resolveActivity(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
+                ?.activityInfo?.packageName
+        }.getOrNull()
     }
 
     private fun kickToHome(detail: String) {
@@ -138,18 +170,23 @@ class LockService : AccessibilityService() {
 
     private data class PageSignals(
         var deviceAdmin: Boolean = false,
-        var sensitive: Boolean = false
+        var sensitive: Boolean = false,
+        var homePicker: Boolean = false
     )
 
-    /** One bounded pass over the page, instead of walking the same tree twice per event. */
-    private fun inspectPage(root: AccessibilityNodeInfo): PageSignals {
+    private fun inspectPage(
+        root: AccessibilityNodeInfo?,
+        packageName: String,
+        className: CharSequence?
+    ): PageSignals {
         val label = runCatching { getString(applicationInfo.labelRes) }.getOrDefault("СуперСмарт")
         val signals = PageSignals()
+        val pageText = StringBuilder()
         var visited = 0
 
         fun visit(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || depth > MAX_NODE_DEPTH || visited >= MAX_PAGE_NODES ||
-                (signals.deviceAdmin && signals.sensitive)
+                (signals.deviceAdmin && signals.sensitive && signals.homePicker)
             ) return
 
             visited++
@@ -157,6 +194,9 @@ class LockService : AccessibilityService() {
                 (node.contentDescription?.toString() ?: "")).trim()
 
             if (text.isNotEmpty()) {
+                if (pageText.length < MAX_PAGE_TEXT_CHARS) {
+                    pageText.append(' ').append(text.take(MAX_PAGE_TEXT_CHARS - pageText.length))
+                }
                 if (!signals.deviceAdmin) {
                     signals.deviceAdmin = DEVICE_ADMIN_TITLES.any { text.contains(it, ignoreCase = true) }
                 }
@@ -169,11 +209,12 @@ class LockService : AccessibilityService() {
 
             for (i in 0 until node.childCount) {
                 visit(node.getChild(i), depth + 1)
-                if ((signals.deviceAdmin && signals.sensitive) || visited >= MAX_PAGE_NODES) break
+                if (visited >= MAX_PAGE_NODES) break
             }
         }
 
-        visit(root, 0)
+        if (root != null) visit(root, 0)
+        signals.homePicker = HomePickerPolicy.isHomePickerPage(packageName, className, pageText.toString())
         return signals
     }
 
@@ -182,36 +223,52 @@ class LockService : AccessibilityService() {
     companion object {
         @Volatile private var instance: LockService? = null
         val isEnabled: Boolean get() = instance != null
-        /** Until then (uptime) strict mode leaves the settings pages open: the user is granting a permission. */
+        /** Permission/admin setup grace window; launcher selection remains blocked during Stop Screen. */
         @Volatile var grantUntil = 0L
+
+        private const val INTERCEPT_COOLDOWN_MS = 250L
         private const val NORMAL_NOTIFICATION_TIMEOUT_MS = 250L
-        private const val MAX_PAGE_NODES = 180
-        private const val MAX_NODE_DEPTH = 18
-        fun lock(): Boolean = Build.VERSION.SDK_INT >= 28 && instance?.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) == true
+        private const val MAX_PAGE_NODES = 280
+        private const val MAX_NODE_DEPTH = 20
+        private const val MAX_PAGE_TEXT_CHARS = 8_000
+
+        fun lock(): Boolean =
+            Build.VERSION.SDK_INT >= 28 && instance?.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) == true
+
         fun notifications(): Boolean = instance?.performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS) == true
-        /** Rebuilds the OS event subscription after Stop Screen or the optional app timer changes. */
         fun refreshEventSubscription() { instance?.refreshEventSubscription() }
 
-        val GUARDED_PKGS = setOf(
-            "com.android.settings", "com.google.android.packageinstaller", "com.android.packageinstaller",
-            "com.samsung.android.packageinstaller", "com.miui.securitycenter", "com.miui.packageinstaller",
-            "com.huawei.systemmanager", "com.coloros.safecenter", "com.oplus.safecenter", "com.android.permissioncontroller",
-            "com.google.android.permissioncontroller", "com.samsung.accessibility", "com.google.android.accessibility.suite",
-            "com.oplus.securitypermission", "com.coloros.securitypermission",
+        val HOME_PICKER_PKGS = setOf(
+            "com.android.settings",
+            "com.android.intentresolver",
+            "com.google.android.intentresolver",
+            "com.coloros.settings",
+            "com.oplus.settings"
         )
-        val DEV_TITLES = listOf("Для разработчиков", "Параметры разработчика", "Developer options", "Режим разработчика")
+
+        val GUARDED_PKGS = setOf(
+            "com.android.settings", "com.android.intentresolver", "com.google.android.intentresolver",
+            "com.coloros.settings", "com.oplus.settings",
+            "com.google.android.packageinstaller", "com.android.packageinstaller",
+            "com.samsung.android.packageinstaller", "com.miui.securitycenter", "com.miui.packageinstaller",
+            "com.huawei.systemmanager", "com.coloros.safecenter", "com.oplus.safecenter",
+            "com.android.permissioncontroller", "com.google.android.permissioncontroller",
+            "com.samsung.accessibility", "com.google.android.accessibility.suite",
+            "com.oplus.securitypermission", "com.coloros.securitypermission"
+        )
+
+        val DEV_TITLES = listOf(
+            "Для разработчиков", "Параметры разработчика", "Developer options", "Режим разработчика"
+        )
         val DEVICE_ADMIN_TITLES = listOf(
             "Администраторы устройства", "Администратор устройства", "Администрирование устройства",
             "Приложения-администраторы", "Управление администраторами",
-            "Device admin apps", "Device administrators", "Device admin", "Manage device admins",
+            "Device admin apps", "Device administrators", "Device admin", "Manage device admins"
         )
     }
 }
 
-/**
- * Strict-mode device-admin kick. Only `com.android.settings`, and only when the window class
- * contains `DeviceAdmin` or the page text is an admin-management title. Any other package is ignored.
- */
+/** Strict-mode device-admin kick. */
 internal fun isSettingsDeviceAdminPage(packageName: String, className: CharSequence?, pageText: String): Boolean {
     if (packageName != "com.android.settings") return false
     if (className?.toString()?.contains("DeviceAdmin", ignoreCase = true) == true) return true
@@ -219,21 +276,51 @@ internal fun isSettingsDeviceAdminPage(packageName: String, className: CharSeque
     return LockService.DEVICE_ADMIN_TITLES.any { pageText.contains(it, ignoreCase = true) }
 }
 
+internal object HomePickerPolicy {
+    private val markers = listOf(
+        "домашнее приложение",
+        "приложение главного экрана",
+        "приложение для главного экрана",
+        "приложение «домой»",
+        "выбор домашнего приложения",
+        "приложения по умолчанию",
+        "default home app",
+        "home app",
+        "home application",
+        "default apps",
+        "choose home app",
+        "select home app",
+        "use as home",
+        "system launcher",
+        "системный лаунчер"
+    )
+
+    private val classMarkers = listOf("homeapp", "defaulthome", "homepicker", "homesettings", "defaultapps")
+
+    fun isCandidatePackage(packageName: String): Boolean =
+        packageName in LockService.HOME_PICKER_PKGS
+
+    fun isHomePickerPage(packageName: String, className: CharSequence?, pageText: String): Boolean {
+        if (!isCandidatePackage(packageName)) return false
+        val klass = className?.toString()?.lowercase().orEmpty()
+        if (classMarkers.any { klass.contains(it) }) return true
+        val text = pageText.lowercase()
+        return markers.any { text.contains(it) }
+    }
+}
+
 /** The least expensive accessibility event stream that still supports the enabled features. */
 internal object LockServicePolicy {
-    @Suppress("UNUSED_PARAMETER")
-    fun eventTypes(stopEnabled: Boolean, strictMode: Boolean, trackForeground: Boolean): Int {
-        // Strict protection inspects the active page on each window transition.
-        // TYPE_WINDOW_CONTENT_CHANGED is intentionally never requested: it creates a global,
-        // high-frequency event stream unrelated to the user's page-swipe animation.
+    fun eventTypes(stopEnabled: Boolean, trackForeground: Boolean): Int {
         if (!stopEnabled && !trackForeground) return 0
         return AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
     }
 
-    fun packageNames(stopEnabled: Boolean, trackForeground: Boolean): Array<String>? {
-        // Stop Screen must observe foreground changes for every app (pause whitelist and call detection).
-        // Filtering to blocked packages would leave lastForeground stale while another app is open.
-        // The per-app digit counter likewise needs every foreground package.
-        return if (trackForeground || stopEnabled) null else emptyArray()
-    }
+    fun packageNames(stopEnabled: Boolean, trackForeground: Boolean): Array<String>? =
+        if (trackForeground || stopEnabled) null else emptyArray()
+
+    fun notificationTimeoutMs(stopEnabled: Boolean, trackForeground: Boolean): Long =
+        if (stopEnabled) 0L else NORMAL_NOTIFICATION_TIMEOUT_MS
+
+    private const val NORMAL_NOTIFICATION_TIMEOUT_MS = 250L
 }
