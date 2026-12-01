@@ -6,7 +6,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.app.role.RoleManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import org.ivanivorontsov.launcher.stop.StopGuard
@@ -150,16 +149,14 @@ class LockService : AccessibilityService() {
     }
 
     private fun currentDefaultHomePackage(): String? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val roles = runCatching {
-                getSystemService(RoleManager::class.java)?.getRoleHolders(RoleManager.ROLE_HOME)
-            }.getOrNull()
-            roles?.firstOrNull()?.let { return it }
-        }
+        // Resolve the system HOME intent. This works on API 26+ and avoids depending on
+        // RoleManager APIs that are not exposed consistently by all Android SDK stubs.
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
         return runCatching {
-            packageManager.resolveActivity(intent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)
-                ?.activityInfo?.packageName
+            packageManager.resolveActivity(
+                intent,
+                android.content.pm.PackageManager.MATCH_DEFAULT_ONLY
+            )?.activityInfo?.packageName
         }.getOrNull()
     }
 
