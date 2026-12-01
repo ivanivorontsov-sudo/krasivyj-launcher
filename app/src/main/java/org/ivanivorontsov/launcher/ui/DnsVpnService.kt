@@ -14,16 +14,22 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 /**
- * DNS-only local VPN. The TUN route covers only the virtual DNS address; normal app traffic
- * stays on the underlying network. IPv4 UDP/53 is forwarded to AdGuard DNS.
+ * DNS-only VPN proxy.
+ *
+ * The TUN interface gets its own client address (.2), while the virtual DNS server is .1.
+ * Only packets addressed to .1 are routed into the TUN; ordinary application traffic never enters it.
  */
 class DnsVpnService : VpnService() {
-    @Volatile private var tun: ParcelFileDescriptor? = null
+    private val lifecycleLock = Any()
     private val running = AtomicBoolean(false)
-    private var worker: Thread? = null
+    private val generation = AtomicLong(0L)
+
+    @Volatile private var tun: ParcelFileDescriptor? = null
+    @Volatile private var worker: Thread? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -31,84 +37,170 @@ class DnsVpnService : VpnService() {
             stopSelf()
             return START_NOT_STICKY
         }
-        val family = intent?.getBooleanExtra(EXTRA_FAMILY, false) ?: getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(EXTRA_FAMILY, false)
+
+        val family = intent?.getBooleanExtra(EXTRA_FAMILY, false)
+            ?: getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(EXTRA_FAMILY, false)
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(EXTRA_FAMILY, family).apply()
+
         startForeground(NOTIFICATION_ID, notification(family))
-        if (running.compareAndSet(false, true)) {
-            worker = thread(name = "UyutDnsTunnel") { runTunnel(family) }
-        } else {
-            stopTunnel()
-            running.set(true)
-            worker = thread(name = "UyutDnsTunnel") { runTunnel(family) }
-        }
+        startTunnel(family)
         return START_STICKY
     }
 
-    private fun runTunnel(family: Boolean) {
-        val resolver = if (family) "94.140.14.15" else "94.140.14.14"
-        try {
-            val builder = Builder()
-                .setSession(if (family) "СуперСмарт · AdGuard Family DNS" else "СуперСмарт · AdGuard DNS")
-                .setMtu(1500)
-                .addAddress(VIRTUAL_DNS, 32)
-                .addDnsServer(VIRTUAL_DNS)
-                .addRoute(VIRTUAL_DNS, 32)
-            tun = builder.establish() ?: throw IllegalStateException("VPN permission was not granted")
-            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, true).putBoolean(KEY_ERROR, false).apply()
-            val input = FileInputStream(tun!!.fileDescriptor)
-            val output = FileOutputStream(tun!!.fileDescriptor)
-            val packet = ByteArray(32767)
-            DatagramSocket().use { socket ->
-                if (!protect(socket)) throw IllegalStateException("Unable to protect DNS upstream socket")
-                socket.soTimeout = 2500
-                while (running.get()) {
-                    val length = try { input.read(packet) } catch (_: Exception) { if (running.get()) continue else break }
-                    if (length < 28) continue
-                    val version = (packet[0].toInt() ushr 4) and 0xF
-                    val ihl = (packet[0].toInt() and 0xF) * 4
-                    if (version != 4 || ihl < 20 || length < ihl + 8) continue
-                    val protocol = packet[9].toInt() and 0xFF
-                    if (protocol != 17) continue
-                    val srcPort = u16(packet, ihl)
-                    val dstPort = u16(packet, ihl + 2)
-                    if (dstPort != 53) continue
-                    val dnsLen = u16(packet, ihl + 4) - 8
-                    if (dnsLen < 12 || ihl + 8 + dnsLen > length) continue
-                    val srcIp = packet.copyOfRange(12, 16)
-                    val dstIp = packet.copyOfRange(16, 20)
-                    val dns = packet.copyOfRange(ihl + 8, ihl + 8 + dnsLen)
-                    try {
-                        val dest = DatagramPacket(dns, dns.size, InetAddress.getByName(resolver), 53)
-                        socket.send(dest)
-                        val buf = ByteArray(4096)
-                        val response = DatagramPacket(buf, buf.size)
-                        socket.receive(response)
-                        val replyDns = response.data.copyOf(response.length)
-                        val reply = ipv4Udp(srcIp = dstIp, dstIp = srcIp, srcPort = 53, dstPort = srcPort, payload = replyDns)
-                        output.write(reply)
-                    } catch (_: Exception) {
-                        // A single upstream timeout should not kill the tunnel.
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_ERROR, true).apply()
-        } finally {
-            try { tun?.close() } catch (_: Exception) {}
+    private fun startTunnel(family: Boolean) {
+        synchronized(lifecycleLock) {
+            val session = generation.incrementAndGet()
+            running.set(true)
+
+            // Invalidate and close the previous session before the replacement is established.
+            runCatching { tun?.close() }
             tun = null
-            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, false).apply()
-            running.set(false)
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
+            worker?.interrupt()
+
+            worker = thread(name = "SuperSmartDnsTunnel-$session") {
+                runTunnel(family, session)
+            }
         }
     }
 
+    private fun runTunnel(family: Boolean, session: Long) {
+        var sessionTun: ParcelFileDescriptor? = null
+        var failed = false
+        val prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+
+        try {
+            val builder = Builder()
+                .setSession(if (family) "СуперСмарт · AdGuard Family DNS" else "СуперСмарт · AdGuard DNS")
+                .setMtu(TUN_MTU)
+                // Do not reuse the DNS server address as the interface's own address.
+                .addAddress(TUN_ADDRESS, 32)
+                .addDnsServer(VIRTUAL_DNS)
+                // Host route only: normal IPv4/IPv6 internet traffic remains outside this VPN.
+                .addRoute(VIRTUAL_DNS, 32)
+
+            sessionTun = builder.establish()
+                ?: throw IllegalStateException("VPN permission was not granted")
+
+            val accepted = synchronized(lifecycleLock) {
+                if (generation.get() != session || !running.get()) {
+                    false
+                } else {
+                    tun = sessionTun
+                    true
+                }
+            }
+            if (!accepted) return
+
+            prefs.edit()
+                .putBoolean(KEY_ENABLED, true)
+                .putBoolean(KEY_ERROR, false)
+                .putBoolean(KEY_UPSTREAM_ERROR, false)
+                .apply()
+
+            val input = FileInputStream(sessionTun!!.fileDescriptor)
+            val output = FileOutputStream(sessionTun!!.fileDescriptor)
+            val packet = ByteArray(MAX_TUN_PACKET)
+
+            while (isCurrent(session)) {
+                val length = try {
+                    input.read(packet)
+                } catch (error: Exception) {
+                    if (!isCurrent(session)) break
+                    throw error
+                }
+                if (length < 0) break
+
+                val request = DnsPacketCodec.parseIpv4UdpDns(packet, length) ?: continue
+                val response = forwardDns(request.dnsPayload, family)
+                val safeResponse = response ?: DnsPacketCodec.buildServFail(request.dnsPayload)
+                if (safeResponse == null) continue
+
+                if (response == null) {
+                    prefs.edit().putBoolean(KEY_UPSTREAM_ERROR, true).apply()
+                } else {
+                    prefs.edit().putBoolean(KEY_UPSTREAM_ERROR, false).apply()
+                }
+
+                val reply = DnsPacketCodec.buildIpv4UdpReply(request, safeResponse)
+                if (reply.size <= TUN_MTU) {
+                    output.write(reply)
+                } else {
+                    // Oversized DNS answers are returned as SERVFAIL rather than writing a packet
+                    // larger than the TUN MTU and risking a stuck resolver on the phone.
+                    val fail = DnsPacketCodec.buildServFail(request.dnsPayload) ?: continue
+                    output.write(DnsPacketCodec.buildIpv4UdpReply(request, fail))
+                    prefs.edit().putBoolean(KEY_UPSTREAM_ERROR, true).apply()
+                }
+            }
+        } catch (_: Exception) {
+            if (isCurrent(session)) {
+                failed = true
+                prefs.edit().putBoolean(KEY_ERROR, true).apply()
+            }
+        } finally {
+            runCatching { sessionTun?.close() }
+            synchronized(lifecycleLock) {
+                // A stale worker must never close or mark the replacement session as stopped.
+                if (generation.get() == session) {
+                    if (tun === sessionTun) tun = null
+                    running.set(false)
+                    worker = null
+                    prefs.edit().putBoolean(KEY_ENABLED, false).apply()
+                    if (failed) prefs.edit().putBoolean(KEY_ERROR, true).apply()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+        }
+    }
+
+    private fun isCurrent(session: Long): Boolean =
+        running.get() && generation.get() == session
+
+    /**
+     * Each upstream attempt has its own protected UDP socket. This prevents a delayed response
+     * from the first resolver being mistaken for the answer to a later DNS request.
+     */
+    private fun forwardDns(query: ByteArray, family: Boolean): ByteArray? {
+        val queryId = if (query.size >= 2) DnsPacketCodec.u16(query, 0) else return null
+        val upstreams = if (family) FAMILY_UPSTREAMS else DEFAULT_UPSTREAMS
+
+        for (upstream in upstreams) {
+            try {
+                val address = InetAddress.getByName(upstream)
+                DatagramSocket().use { socket ->
+                    if (!protect(socket)) return null
+                    socket.soTimeout = UPSTREAM_TIMEOUT_MS
+                    socket.connect(address, DNS_PORT)
+                    socket.send(DatagramPacket(query, query.size, address, DNS_PORT))
+
+                    val buffer = ByteArray(MAX_DNS_PACKET)
+                    val received = DatagramPacket(buffer, buffer.size)
+                    socket.receive(received)
+
+                    if (received.length < 12) continue
+                    val answer = received.data.copyOf(received.length)
+                    if (DnsPacketCodec.u16(answer, 0) != queryId) continue
+                    if ((answer[2].toInt() and 0x80) == 0) continue
+                    return answer
+                }
+            } catch (_: Exception) {
+                // Try the second official AdGuard IPv4 resolver.
+            }
+        }
+        return null
+    }
+
     private fun stopTunnel() {
-        running.set(false)
-        try { tun?.close() } catch (_: Exception) {}
-        tun = null
-        worker?.interrupt()
-        worker = null
+        synchronized(lifecycleLock) {
+            generation.incrementAndGet()
+            running.set(false)
+            runCatching { tun?.close() }
+            tun = null
+            worker?.interrupt()
+            worker = null
+        }
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, false).apply()
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
 
@@ -125,11 +217,23 @@ class DnsVpnService : VpnService() {
     private fun notification(family: Boolean): Notification {
         val manager = getSystemService(NotificationManager::class.java)
         if (Build.VERSION.SDK_INT >= 26) {
-            manager.createNotificationChannel(NotificationChannel(CHANNEL, "СуперСмарт · DNS", NotificationManager.IMPORTANCE_LOW))
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL, "СуперСмарт · DNS", NotificationManager.IMPORTANCE_LOW)
+            )
         }
-        val stop = PendingIntent.getService(this, 1, Intent(this, DnsVpnService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0)
-        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(this)
+        val stop = PendingIntent.getService(
+            this,
+            1,
+            Intent(this, DnsVpnService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                if (Build.VERSION.SDK_INT >= 23) PendingIntent.FLAG_IMMUTABLE else 0
+        )
+        val builder = if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(this, CHANNEL)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
         return builder.setSmallIcon(android.R.drawable.stat_sys_warning)
             .setContentTitle("СуперСмарт · DNS включён")
             .setContentText(if (family) "AdGuard Family · фильтр сайтов" else "AdGuard DNS · стандартный")
@@ -138,40 +242,6 @@ class DnsVpnService : VpnService() {
             .build()
     }
 
-    private fun ipv4Udp(srcIp: ByteArray, dstIp: ByteArray, srcPort: Int, dstPort: Int, payload: ByteArray): ByteArray {
-        val total = 20 + 8 + payload.size
-        val b = ByteArray(total)
-        b[0] = 0x45
-        put16(b, 2, total)
-        b[8] = 64
-        b[9] = 17
-        System.arraycopy(srcIp, 0, b, 12, 4)
-        System.arraycopy(dstIp, 0, b, 16, 4)
-        put16(b, 10, checksum(b, 0, 20))
-        put16(b, 20, srcPort)
-        put16(b, 22, dstPort)
-        put16(b, 24, 8 + payload.size)
-        System.arraycopy(payload, 0, b, 28, payload.size)
-        // IPv4 UDP checksum zero is valid and widely supported.
-        return b
-    }
-
-    private fun checksum(b: ByteArray, offset: Int, length: Int): Int {
-        var sum = 0
-        var i = offset
-        while (i < offset + length) {
-            val hi = (b[i].toInt() and 0xFF) shl 8
-            val lo = if (i + 1 < offset + length) b[i + 1].toInt() and 0xFF else 0
-            sum += hi or lo
-            i += 2
-        }
-        while ((sum ushr 16) != 0) sum = (sum and 0xFFFF) + (sum ushr 16)
-        return sum.inv() and 0xFFFF
-    }
-
-    private fun u16(b: ByteArray, i: Int) = ((b[i].toInt() and 0xFF) shl 8) or (b[i + 1].toInt() and 0xFF)
-    private fun put16(b: ByteArray, i: Int, v: Int) { b[i] = (v ushr 8).toByte(); b[i + 1] = v.toByte() }
-
     companion object {
         const val ACTION_START = "org.ivanivorontsov.launcher.DNS_START"
         const val ACTION_STOP = "org.ivanivorontsov.launcher.DNS_STOP"
@@ -179,8 +249,20 @@ class DnsVpnService : VpnService() {
         const val PREFS = "uyut_dns"
         const val KEY_ERROR = "dns_error"
         const val KEY_ENABLED = "enabled"
+        const val KEY_UPSTREAM_ERROR = "upstream_error"
+
         private const val CHANNEL = "uyut_dns_vpn"
         private const val NOTIFICATION_ID = 7042
+        private const val DNS_PORT = 53
+        private const val TUN_MTU = 1500
+        private const val TUN_ADDRESS = "10.111.0.2"
         private const val VIRTUAL_DNS = "10.111.0.1"
+        private const val MAX_TUN_PACKET = 32_767
+        private const val MAX_DNS_PACKET = 4_096
+        private const val UPSTREAM_TIMEOUT_MS = 1_200
+
+        // Current official AdGuard IPv4 endpoints (primary + secondary).
+        private val DEFAULT_UPSTREAMS = listOf("94.140.14.14", "94.140.15.15")
+        private val FAMILY_UPSTREAMS = listOf("94.140.14.15", "94.140.15.16")
     }
 }
