@@ -352,13 +352,23 @@ private fun MainPage(go: (Page) -> Unit) {
     fun changeSettings(next: Settings, title: String) { upd { settings = next } }
     var pendingDnsFamily by remember { mutableStateOf(false) }
     val dnsPrefs = remember { ctx.getSharedPreferences(DnsVpnService.PREFS, android.content.Context.MODE_PRIVATE) }
-    var dnsEnabled by remember(tick) { mutableStateOf(dnsPrefs.getBoolean("enabled", false)) }
+    var dnsEnabled by remember(tick) { mutableStateOf(dnsPrefs.getBoolean(DnsVpnService.KEY_ENABLED, false)) }
+    var dnsError by remember(tick) { mutableStateOf(dnsPrefs.getBoolean(DnsVpnService.KEY_ERROR, false)) }
+    var dnsUpstreamError by remember(tick) { mutableStateOf(dnsPrefs.getBoolean(DnsVpnService.KEY_UPSTREAM_ERROR, false)) }
+    LaunchedEffect(dnsPrefs) {
+        while (true) {
+            dnsEnabled = dnsPrefs.getBoolean(DnsVpnService.KEY_ENABLED, false)
+            dnsError = dnsPrefs.getBoolean(DnsVpnService.KEY_ERROR, false)
+            dnsUpstreamError = dnsPrefs.getBoolean(DnsVpnService.KEY_UPSTREAM_ERROR, false)
+            kotlinx.coroutines.delay(400)
+        }
+    }
     val dnsPermission = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         StopActivity.keepEditingUnlockedForExternalActivity = false
         if (result.resultCode == Activity.RESULT_OK) {
             val intent = Intent(ctx, DnsVpnService::class.java).putExtra(DnsVpnService.EXTRA_FAMILY, pendingDnsFamily)
-            androidx.core.content.ContextCompat.startForegroundService(ctx, intent)
-            dnsEnabled = true
+            runCatching { androidx.core.content.ContextCompat.startForegroundService(ctx, intent) }
+                .onFailure { dnsError = true }
         }
     }
     fun connectDns(family: Boolean) {
@@ -366,7 +376,6 @@ private fun MainPage(go: (Page) -> Unit) {
         val permissionIntent = VpnService.prepare(ctx)
         if (permissionIntent == null) {
             androidx.core.content.ContextCompat.startForegroundService(ctx, Intent(ctx, DnsVpnService::class.java).putExtra(DnsVpnService.EXTRA_FAMILY, family))
-            dnsEnabled = true
         } else {
             StopActivity.keepEditingUnlockedForExternalActivity = true
             dnsPermission.launch(permissionIntent)
@@ -416,14 +425,21 @@ private fun MainPage(go: (Page) -> Unit) {
             Row(Modifier.fillMaxWidth().clickable { go(Page.ALLOWED) }.padding(vertical = 10.dp)) { Text("Разрешено во время паузы: ${s.whitelist.size}", style = MaterialTheme.typography.bodyLarge) }
         } }
         item { Section("DNS и защита сайтов") {
-            Info("СуперСмарт создаёт локальный DNS-only VPN, как приложения-переключатели DNS. Обычный интернет-трафик не идёт через VPN; DNS-запросы идут к выбранному AdGuard DNS.")
-            Info(if (dnsEnabled) "DNS включён. Значок VPN Android должен быть виден в строке состояния." else "DNS выключен.")
+            Info("СуперСмарт создаёт локальный DNS-only VPN. Через него идут только DNS-запросы к виртуальному адресу; обычный интернет-трафик остаётся в исходной сети.")
+            Info(
+                when {
+                    dnsError -> "DNS не запустился или туннель завершился с ошибкой. Интернет-трафик не должен блокироваться этим VPN; проверьте разрешение VPN и повторите запуск."
+                    dnsUpstreamError -> "VPN работает, но оба DNS-узла AdGuard не ответили на последний запрос. Временный SERVFAIL показан вместо бесконечного ожидания."
+                    dnsEnabled -> "DNS включён ✓. Android VPN активен; обычные соединения идут напрямую."
+                    else -> "DNS выключен."
+                }
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(enabled = !dnsEnabled, onClick = { connectDns(false) }) { Text("AdGuard DNS") }
-                OutlinedButton(enabled = !dnsEnabled, onClick = { connectDns(true) }) { Text("Family DNS") }
+                OutlinedButton(enabled = !dnsEnabled, onClick = { dnsError = false; dnsUpstreamError = false; connectDns(false) }) { Text("AdGuard DNS") }
+                OutlinedButton(enabled = !dnsEnabled, onClick = { dnsError = false; dnsUpstreamError = false; connectDns(true) }) { Text("Family DNS") }
             }
             if (dnsEnabled) OutlinedButton(onClick = { disconnectDns() }) { Text("Выключить DNS") }
-            Info("Обычный режим: 94.140.14.14. Семейный фильтр: 94.140.14.15. Это DNS по UDP/53, не DNS-over-HTTPS; приложения со встроенным DNS могут обходить системный резолвер.")
+            Info("Обычный AdGuard: 94.140.14.14 и резервный 94.140.15.15. Family: 94.140.14.15 и резервный 94.140.15.16. Запросы идут по IPv4 UDP/53; приложения со встроенным DoH/DoT могут использовать собственный DNS.")
         } }
         item { Section("Дневной лимит") {
             SwitchRow("Лимит экранного времени", s.limitEnabled) { v ->
@@ -473,11 +489,8 @@ private fun MainPage(go: (Page) -> Unit) {
                 LockService.grantUntil = SystemClock.uptimeMillis() + 300_000L
                 runCatching { ctx.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${ctx.packageName}"))) }
             }) { Text("О приложении · разрешить ограниченные настройки") }
-            OutlinedButton(onClick = {
-                LockService.grantUntil = SystemClock.uptimeMillis() + 300_000L
-                runCatching { ctx.startActivity(Intent("android.settings.HOME_SETTINGS")) }
-            }) { Text("Выбрать лаунчер по умолчанию") }
-            Info(if (adminActive) "Администратор устройства включён ✓. Перед удалением СуперСмарта Android попросит сначала отключить администратора."
+            Info("Смена домашнего приложения блокируется, пока включён Стоп-экран. Если системный экран выбора лаунчера открыт через другой путь, СуперСмарт закроет его; запрещённые приложения будут возвращать вас в СуперСмарт даже при изменённом приложении «Домой». Для смены лаунчера сначала выключите Стоп-экран штатно.")
+            Info(if (adminActive) "Администратор устройства включён ✓. Android запросит отключить его перед удалением приложения. Это дополнительная защита удаления; запрет экрана выбора лаунчера обеспечивает активная служба специальных возможностей."
                  else "Администратор устройства добавляет системное подтверждение перед удалением СуперСмарта. Это дополнительный барьер, а не замена пароля и строгого режима.")
             if (!adminActive) {
                 Button(onClick = {
