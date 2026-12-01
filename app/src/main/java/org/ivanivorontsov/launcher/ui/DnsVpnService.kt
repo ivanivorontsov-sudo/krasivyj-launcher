@@ -168,8 +168,8 @@ class DnsVpnService : VpnService() {
         for (upstream in upstreams) {
             try {
                 val address = InetAddress.getByName(upstream)
-                DatagramSocket().use { socket ->
-                    if (!protect(socket)) return null
+                val answer = DatagramSocket().use { socket ->
+                    if (!protect(socket)) throw IllegalStateException("Unable to protect DNS upstream socket")
                     socket.soTimeout = UPSTREAM_TIMEOUT_MS
                     socket.connect(address, DNS_PORT)
                     socket.send(DatagramPacket(query, query.size, address, DNS_PORT))
@@ -178,12 +178,16 @@ class DnsVpnService : VpnService() {
                     val received = DatagramPacket(buffer, buffer.size)
                     socket.receive(received)
 
-                    if (received.length < 12) continue
-                    val answer = received.data.copyOf(received.length)
-                    if (DnsPacketCodec.u16(answer, 0) != queryId) continue
-                    if ((answer[2].toInt() and 0x80) == 0) continue
-                    return answer
+                    if (received.length < 12) {
+                        null
+                    } else {
+                        val candidate = received.data.copyOf(received.length)
+                        if (DnsPacketCodec.u16(candidate, 0) == queryId &&
+                            (candidate[2].toInt() and 0x80) != 0
+                        ) candidate else null
+                    }
                 }
+                if (answer != null) return answer
             } catch (_: Exception) {
                 // Try the second official AdGuard IPv4 resolver.
             }
