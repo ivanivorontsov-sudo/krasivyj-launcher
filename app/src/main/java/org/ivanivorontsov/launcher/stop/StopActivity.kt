@@ -432,6 +432,7 @@ private fun MainPage(go: (Page) -> Unit) {
             Info("СуперСмарт создаёт локальный DNS-only VPN. Через него идут только DNS-запросы к виртуальному адресу; обычный интернет-трафик остаётся в исходной сети.")
             Info(
                 when {
+                    DnsVpnService.privateDnsStrict(ctx) -> "В Android включён «Частный DNS» с именем хоста: он сам отправляет все запросы выбранному провайдеру, поэтому встроенный DNS-VPN не нужен и не запускается (вместе они оставили бы телефон без интернета). Лучший вариант — имя хоста family.adguard-dns.com."
                     dnsError -> "DNS не запустился или туннель завершился с ошибкой. Интернет-трафик не должен блокироваться этим VPN; проверьте разрешение VPN и повторите запуск."
                     dnsUpstreamError -> "VPN работает, но оба DNS-узла AdGuard не ответили на последний запрос. Временный SERVFAIL показан вместо бесконечного ожидания."
                     dnsEnabled -> "DNS включён ✓. Android VPN активен; обычные соединения идут напрямую."
@@ -731,7 +732,7 @@ private fun ParentGuardSection(
             onChange(pg.copy(dnsLock = v))
             if (v) ensureFamily()
         }
-        Info("Пока замок включён, «Частный DNS» в настройках Android закрывается, обычный AdGuard и выключение DNS недоступны. Если DNS всё же сменили или выключили — стоп-экран с кнопкой «Вернуть AdGuard Family».")
+        Info("Пока замок включён, «Частный DNS», DNS и «Настройки IP» в параметрах Wi-Fi и поиск «DNS» в настройках Android закрываются, обычный AdGuard и выключение DNS недоступны. Если DNS всё же сменили или выключили — стоп-экран с кнопкой «Вернуть AdGuard Family».")
         if (pg.dnsLock) Info(
             "Сейчас: " + when (verdict) {
                 org.ivanivorontsov.launcher.stop.core.DnsLockPolicy.Verdict.FAMILY_PRIVATE_DNS -> "Частный DNS = ${policy.FAMILY_HOST} ✓"
@@ -771,11 +772,16 @@ private fun ParentGuardSection(
             "Права на изменение «Частного DNS»: " + (if (secureSettings) "есть ✓ — DNS возвращается на AdGuard Family сам." else "нет. Можно выдать один раз по USB: adb shell pm grant ${ctx.packageName} android.permission.WRITE_SECURE_SETTINGS") +
                 "\nВладелец устройства (Device Owner): " + (if (deviceOwner) "да ✓ — Android сам запрещает менять VPN и «Частный DNS»." else "нет. Только на телефоне без аккаунтов: adb shell dpm set-device-owner ${ctx.packageName}/.stop.StopAdminReceiver")
         )
+        if (deviceOwner) {
+            SwitchRow("Запретить менять настройки Wi-Fi (владелец устройства)", pg.lockWifi) { v -> onChange(pg.copy(lockWifi = v)) }
+            Info("Жёсткий вариант: Android закроет все настройки Wi-Fi, в том числе подключение к новым сетям. Без него DNS в параметрах Wi-Fi закрывается перехватом экрана.")
+        }
         if (deviceOwner) OutlinedButton(onClick = {
             runCatching {
                 val dpm = ctx.getSystemService(android.app.admin.DevicePolicyManager::class.java)
                 val admin = android.content.ComponentName(ctx, StopAdminReceiver::class.java)
                 dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_VPN)
+                dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_WIFI)
                 if (android.os.Build.VERSION.SDK_INT >= 29) dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_PRIVATE_DNS)
                 @Suppress("DEPRECATION") dpm.clearDeviceOwnerApp(ctx.packageName)
             }.onSuccess { StopGuard.store.log(HistoryEntry.SETTINGS, "Сняты права владельца устройства"); Toast.makeText(ctx, "Права владельца устройства сняты", Toast.LENGTH_LONG).show() }

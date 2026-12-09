@@ -159,3 +159,64 @@ class ParentGuardSettingsTest {
         assertEquals(0, LockServicePolicy.eventTypes(stopEnabled = false, trackForeground = false, guardScan = true))
     }
 }
+
+class DnsSettingsLockTest {
+    private val st = "com.android.settings"
+
+    @Test fun wifiStaticIpAndDnsFieldsAreBlockedOnAllVendorsRuAndEn() {
+        val pages = listOf(
+            "Изменить сеть Пароль Дополнительно Настройки IP Статический DHCP Прокси Нет",           // AOSP ru
+            "Modify network Advanced options IP settings Static DHCP Proxy None",                    // AOSP en
+            "IP-адрес Шлюз Длина префикса сети DNS 1 DNS 2",                                         // static editor
+            "Настройки IP Статический IP-адрес Шлюз DNS 1 DNS 2 Отмена Сохранить",                   // ColorOS/HiOS
+            "IP settings Static IP address Gateway Network prefix length DNS 1 DNS 2",
+            "Параметры IP DHCP Статический",                                                          // MIUI
+            "Основной DNS Альтернативный DNS Маска подсети",
+            "Primary DNS Secondary DNS",
+            "Режим IP Статический",
+        )
+        pages.forEach { assertTrue(it, DnsLockPolicy.isWifiDnsEditor(st, null, it)) }
+        assertTrue(DnsLockPolicy.isWifiDnsEditor("com.oplus.settings", "com.oplus.settings.wifi.IpSettingsFragment", ""))
+        assertTrue(DnsLockPolicy.isWifiDnsEditor("com.samsung.android.settings", null, "Настройки IP Статический DNS 1"))
+    }
+
+    @Test fun ordinaryWifiAndNetworkPagesStayOpen() {
+        val ok = listOf(
+            "Wi-Fi Включить Wi-Fi Доступные сети HomeNet Подключено Добавить сеть",
+            "Подключиться к сети HomeNet Пароль Показать пароль Отмена Подключиться",
+            "Сведения о сети HomeNet Уровень сигнала Скорость соединения IP-адрес Шлюз Забыть",
+            "Сеть и интернет Wi-Fi Мобильная сеть Точка доступа Частный DNS Автоматически VPN Нет",
+            "Настройки IP-телефонии SIP-аккаунты",
+            "Мобильная сеть Точки доступа APN Прокси Порт Имя пользователя",
+        )
+        ok.forEach { assertFalse(it, DnsLockPolicy.isWifiDnsEditor(st, null, it)) }
+        assertFalse(DnsLockPolicy.isWifiDnsEditor("com.android.chrome", null, "DNS 1 DNS 2 Static IP"))
+    }
+
+    @Test fun privateDnsDialogVariantsAreBlocked() {
+        listOf(
+            "Частный DNS Отключено Автоматически Имя хоста поставщика частного DNS Отмена Сохранить",
+            "Персональный DNS-сервер Отключено Автоматический режим Имя хоста поставщика персонального DNS-сервера Сохранить",
+            "Private DNS Off Automatic Private DNS provider hostname Cancel Save",
+            "Частный DNS-сервер Автоматически Указанный поставщик Сохранить",
+        ).forEach { assertTrue(it, DnsLockPolicy.isPrivateDnsPage(st, null, it)) }
+        assertFalse(DnsLockPolicy.isPrivateDnsPage(st, null, "Сеть и интернет Частный DNS Автоматически Точка доступа Отключено"))
+    }
+
+    @Test fun settingsSearchIsRecognisedAndDnsQueriesDetected() {
+        assertTrue(DnsLockPolicy.isSearchPage("com.android.settings.intelligence", null))
+        assertTrue(DnsLockPolicy.isSearchPage("com.google.android.settings.intelligence", "SearchActivity"))
+        assertTrue(DnsLockPolicy.isSearchPage(st, "com.android.settings.search.SearchFeatureProvider"))
+        assertFalse(DnsLockPolicy.isSearchPage(st, "com.android.settings.Settings\$WifiSettingsActivity"))
+        assertFalse(DnsLockPolicy.isSearchPage("com.android.chrome", "SearchActivity"))
+        listOf("dns", "DNS-сервер", "частный dns", "днс", "Private DNS", "изменить dns").forEach { assertTrue(it, DnsLockPolicy.mentionsDns(it)) }
+        listOf("яркость", "wifi", "bluetooth", "dnsmasq").forEach { assertFalse(it, DnsLockPolicy.mentionsDns(it)) }
+    }
+
+    @Test fun wifiLockIsOptInAndMigrates() {
+        assertFalse(ParentGuardSettings.parse(null).lockWifi)
+        assertFalse(ParentGuardSettings.parse("""{"vpnBlock":true,"dnsLock":true}""").lockWifi)
+        val s = ParentGuardSettings(dnsLock = true, lockWifi = true)
+        assertTrue(ParentGuardSettings.fromJson(JSONObject(s.toJson().toString())).lockWifi)
+    }
+}

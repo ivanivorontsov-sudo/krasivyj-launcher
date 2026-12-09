@@ -10,9 +10,9 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.net.DatagramPacket
-import java.net.DatagramSocket
-import java.net.InetAddress
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
@@ -51,6 +51,18 @@ class DnsVpnService : VpnService() {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(EXTRA_FAMILY, family).apply()
 
         startForeground(NOTIFICATION_ID, notification(family))
+        if (privateDnsStrict(this)) {
+            // Android applies strict Private DNS to the VPN's DNS servers too and can only reach resolvers inside
+            // the VPN's routes, so with this tunnel every lookup would fail ("no internet"). A strict Private DNS
+            // already does the filtering, therefore the tunnel is neither needed nor started.
+            getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, false).putBoolean(KEY_ERROR, false)
+                .putBoolean(KEY_STRICT_CONFLICT, true).apply()
+            android.widget.Toast.makeText(this, "Включён «Частный DNS» с именем хоста: встроенный DNS-VPN не нужен и не запускается, чтобы не оставить телефон без интернета", android.widget.Toast.LENGTH_LONG).show()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_STRICT_CONFLICT, false).apply()
         startTunnel(family)
         return START_STICKY
     }
@@ -82,6 +94,8 @@ class DnsVpnService : VpnService() {
             val builder = Builder()
                 .setSession(if (family) "СуперСмарт · AdGuard Family DNS" else "СуперСмарт · AdGuard DNS")
                 .setMtu(TUN_MTU)
+                // The tunnel fd is read by a dedicated thread; make that explicit rather than rely on defaults.
+                .setBlocking(true)
                 // Do not reuse the DNS server address as the interface's own address.
                 .addAddress(TUN_ADDRESS, 32)
                 .addDnsServer(VIRTUAL_DNS)
@@ -110,38 +124,40 @@ class DnsVpnService : VpnService() {
 
             val input = FileInputStream(sessionTun!!.fileDescriptor)
             val output = FileOutputStream(sessionTun!!.fileDescriptor)
+            val upstream = DnsUpstream(if (family) DnsUpstream.FAMILY_SERVERS else DnsUpstream.DEFAULT_SERVERS, { protect(it) })
+            var lastUpstreamOk = true
+            val proxy = DnsProxy(upstream::forward, TUN_MTU) { ok ->
+                if (ok != lastUpstreamOk) { lastUpstreamOk = ok; prefs.edit().putBoolean(KEY_UPSTREAM_ERROR, !ok).apply() }
+            }
+            // Queries are answered in parallel: one slow or unreachable resolver must not stall every other lookup.
+            val pool = ThreadPoolExecutor(2, 8, 20, TimeUnit.SECONDS, ArrayBlockingQueue(128), ThreadPoolExecutor.DiscardOldestPolicy())
             val packet = ByteArray(MAX_TUN_PACKET)
+            fun write(reply: ByteArray?) {
+                if (reply == null) return
+                synchronized(output) { runCatching { output.write(reply) } }
+            }
 
-            while (isCurrent(session)) {
-                val length = try {
-                    input.read(packet)
-                } catch (error: Exception) {
-                    if (!isCurrent(session)) break
-                    throw error
+            try {
+                while (isCurrent(session)) {
+                    val length = try {
+                        input.read(packet)
+                    } catch (error: Exception) {
+                        if (!isCurrent(session)) break
+                        throw error
+                    }
+                    if (length < 0) break
+                    if (length == 0) { Thread.sleep(20); continue }
+                    when (proxy.classify(packet, length)) {
+                        DnsProxy.Kind.TCP -> write(proxy.tcpReset(packet, length))
+                        DnsProxy.Kind.DNS_QUERY -> {
+                            val copy = packet.copyOf(length)
+                            pool.execute { if (isCurrent(session)) write(runCatching { proxy.answer(copy, copy.size) }.getOrNull()) }
+                        }
+                        DnsProxy.Kind.IGNORE -> {}
+                    }
                 }
-                if (length < 0) break
-
-                val request = DnsPacketCodec.parseIpv4UdpDns(packet, length) ?: continue
-                val response = forwardDns(request.dnsPayload, family)
-                val safeResponse = response ?: DnsPacketCodec.buildServFail(request.dnsPayload)
-                if (safeResponse == null) continue
-
-                if (response == null) {
-                    prefs.edit().putBoolean(KEY_UPSTREAM_ERROR, true).apply()
-                } else {
-                    prefs.edit().putBoolean(KEY_UPSTREAM_ERROR, false).apply()
-                }
-
-                val reply = DnsPacketCodec.buildIpv4UdpReply(request, safeResponse)
-                if (reply.size <= TUN_MTU) {
-                    output.write(reply)
-                } else {
-                    // Oversized DNS answers are returned as SERVFAIL rather than writing a packet
-                    // larger than the TUN MTU and risking a stuck resolver on the phone.
-                    val fail = DnsPacketCodec.buildServFail(request.dnsPayload) ?: continue
-                    output.write(DnsPacketCodec.buildIpv4UdpReply(request, fail))
-                    prefs.edit().putBoolean(KEY_UPSTREAM_ERROR, true).apply()
-                }
+            } finally {
+                pool.shutdownNow()
             }
         } catch (_: Exception) {
             if (isCurrent(session)) {
@@ -168,44 +184,6 @@ class DnsVpnService : VpnService() {
 
     private fun isCurrent(session: Long): Boolean =
         running.get() && generation.get() == session
-
-    /**
-     * Each upstream attempt has its own protected UDP socket. This prevents a delayed response
-     * from the first resolver being mistaken for the answer to a later DNS request.
-     */
-    private fun forwardDns(query: ByteArray, family: Boolean): ByteArray? {
-        val queryId = if (query.size >= 2) DnsPacketCodec.u16(query, 0) else return null
-        val upstreams = if (family) FAMILY_UPSTREAMS else DEFAULT_UPSTREAMS
-
-        for (upstream in upstreams) {
-            try {
-                val address = InetAddress.getByName(upstream)
-                val answer = DatagramSocket().use { socket ->
-                    if (!protect(socket)) throw IllegalStateException("Unable to protect DNS upstream socket")
-                    socket.soTimeout = UPSTREAM_TIMEOUT_MS
-                    socket.connect(address, DNS_PORT)
-                    socket.send(DatagramPacket(query, query.size, address, DNS_PORT))
-
-                    val buffer = ByteArray(MAX_DNS_PACKET)
-                    val received = DatagramPacket(buffer, buffer.size)
-                    socket.receive(received)
-
-                    if (received.length < 12) {
-                        null
-                    } else {
-                        val candidate = received.data.copyOf(received.length)
-                        if (DnsPacketCodec.u16(candidate, 0) == queryId &&
-                            (candidate[2].toInt() and 0x80) != 0
-                        ) candidate else null
-                    }
-                }
-                if (answer != null) return answer
-            } catch (_: Exception) {
-                // Try the second official AdGuard IPv4 resolver.
-            }
-        }
-        return null
-    }
 
     private fun stopTunnel() {
         synchronized(lifecycleLock) {
@@ -274,6 +252,12 @@ class DnsVpnService : VpnService() {
         const val KEY_ERROR = "dns_error"
         const val KEY_ENABLED = "enabled"
         const val KEY_UPSTREAM_ERROR = "upstream_error"
+        const val KEY_STRICT_CONFLICT = "strict_private_dns"
+
+        /** `private_dns_mode == hostname` (strict). Unreadable -> not strict. */
+        fun privateDnsStrict(ctx: android.content.Context): Boolean = runCatching {
+            android.provider.Settings.Global.getString(ctx.contentResolver, "private_dns_mode")
+        }.getOrNull()?.trim()?.lowercase() == "hostname"
 
         private const val CHANNEL = "uyut_dns_vpn"
         private const val NOTIFICATION_ID = 7042
@@ -282,11 +266,6 @@ class DnsVpnService : VpnService() {
         private const val TUN_ADDRESS = "10.111.0.2"
         private const val VIRTUAL_DNS = "10.111.0.1"
         private const val MAX_TUN_PACKET = 32_767
-        private const val MAX_DNS_PACKET = 4_096
-        private const val UPSTREAM_TIMEOUT_MS = 1_200
 
-        // Current official AdGuard IPv4 endpoints (primary + secondary).
-        private val DEFAULT_UPSTREAMS = listOf("94.140.14.14", "94.140.15.15")
-        private val FAMILY_UPSTREAMS = listOf("94.140.14.15", "94.140.15.16")
     }
 }

@@ -125,7 +125,7 @@ class GuardBlockActivity : ComponentActivity() {
             return when (reason) {
                 REASON_VPN_WORD -> "Перехват VPN: «${a ?: "vpn"}» на экране ${b ?: pkg}"
                 REASON_VPN_SETTINGS -> "Закрыты настройки VPN"
-                REASON_DNS_SETTINGS -> "Закрыта настройка «Частный DNS»"
+                REASON_DNS_SETTINGS -> "Закрыты настройки DNS (Частный DNS / Wi-Fi / поиск)"
                 REASON_VPN_ACTIVE -> "Закрыто ${a ?: pkg}: включён VPN"
                 REASON_DNS_OTHER, REASON_DNS_OFF -> "Закрыто ${a ?: pkg}: DNS не AdGuard Family"
                 REASON_VPN_APP -> "Заблокировано VPN-приложение ${a ?: pkg}"
@@ -147,7 +147,7 @@ class GuardBlockActivity : ComponentActivity() {
                 REASON_VPN_APP -> "«${a?.let(label) ?: "Приложение"}» умеет включать VPN, поэтому оно скрыто и не запускается, пока работает родительский контроль."
                 REASON_VPN_ACTIVE -> "На телефоне работает VPN другого приложения. Пока он включён, приложения закрываются. Нажмите «Отключить чужой VPN»: его место займёт защищённый DNS AdGuard Family."
                 REASON_VPN_SETTINGS -> "Настройки VPN закрыты родительским контролем."
-                REASON_DNS_SETTINGS -> "Настройка «Частный DNS» закреплена: разрешён только AdGuard Family DNS (${DnsLockPolicy.FAMILY_HOST})."
+                REASON_DNS_SETTINGS -> "Настройки DNS закреплены родительским контролем: «Частный DNS», DNS в параметрах Wi-Fi и поиск по настройкам закрыты. Разрешён только AdGuard Family DNS (${DnsLockPolicy.FAMILY_HOST})."
                 REASON_DNS_OTHER -> "«Частный DNS» сейчас указывает на другой сервер. Разрешён только AdGuard Family DNS (${DnsLockPolicy.FAMILY_HOST})."
                 else -> "Защищённый DNS AdGuard Family выключен. Верните его, чтобы продолжить."
             }

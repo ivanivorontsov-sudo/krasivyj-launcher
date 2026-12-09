@@ -85,6 +85,72 @@ internal object DnsPacketCodec {
         return response
     }
 
+
+    /**
+     * RST for a TCP segment sent to the virtual DNS server (RFC 793 reset generation):
+     * with ACK set the reset takes the peer's ack number as its sequence; otherwise it is RST+ACK acknowledging
+     * the segment. Never answers a RST.
+     */
+    fun buildTcpReset(packet: ByteArray, length: Int): ByteArray? {
+        if (length < 40 || length > packet.size) return null
+        if (((packet[0].toInt() ushr 4) and 0x0F) != 4) return null
+        val ihl = (packet[0].toInt() and 0x0F) * 4
+        if (ihl < 20 || length < ihl + 20 || (packet[9].toInt() and 0xFF) != 6) return null
+        val total = u16(packet, 2)
+        if (total < ihl + 20 || total > length) return null
+        if ((u16(packet, 6) and 0x1FFF) != 0) return null
+        val tcpHeader = ((packet[ihl + 12].toInt() and 0xF0) ushr 4) * 4
+        if (tcpHeader < 20 || total < ihl + tcpHeader) return null
+        val flags = packet[ihl + 13].toInt() and 0xFF
+        if ((flags and 0x04) != 0) return null // incoming RST
+        val payload = total - ihl - tcpHeader
+        val seq = u32(packet, ihl + 4)
+        val ack = u32(packet, ihl + 8)
+        val hasAck = (flags and 0x10) != 0
+        val out = ByteArray(40)
+        out[0] = 0x45
+        put16(out, 2, 40)
+        out[8] = 64
+        out[9] = 6
+        System.arraycopy(packet, 16, out, 12, 4) // src = original destination
+        System.arraycopy(packet, 12, out, 16, 4) // dst = original source
+        put16(out, 10, checksum(out, 0, 20))
+        put16(out, 20, u16(packet, ihl + 2)) // source port = original destination port
+        put16(out, 22, u16(packet, ihl))
+        if (hasAck) {
+            put32(out, 24, ack)
+            out[33] = 0x04 // RST
+        } else {
+            val consumed = payload + (if ((flags and 0x02) != 0) 1 else 0) + (if ((flags and 0x01) != 0) 1 else 0)
+            put32(out, 28, (seq + consumed) and 0xFFFFFFFFL)
+            out[33] = 0x14 // RST + ACK
+        }
+        out[32] = 0x50 // 20-byte header
+        val sum = tcpChecksum(out)
+        put16(out, 36, sum)
+        return out
+    }
+
+    private fun tcpChecksum(p: ByteArray): Int {
+        // Pseudo-header (src, dst, zero, proto, tcp length) + 20-byte TCP header.
+        val pseudo = ByteArray(12 + 20)
+        System.arraycopy(p, 12, pseudo, 0, 8)
+        pseudo[9] = 6
+        put16(pseudo, 10, 20)
+        System.arraycopy(p, 20, pseudo, 12, 20)
+        pseudo[12 + 16] = 0; pseudo[12 + 17] = 0
+        val r = checksum(pseudo, 0, pseudo.size)
+        return r
+    }
+
+    internal fun u32(bytes: ByteArray, offset: Int): Long =
+        (u16(bytes, offset).toLong() shl 16) or u16(bytes, offset + 2).toLong()
+
+    private fun put32(bytes: ByteArray, offset: Int, value: Long) {
+        put16(bytes, offset, ((value ushr 16) and 0xFFFF).toInt())
+        put16(bytes, offset + 2, (value and 0xFFFF).toInt())
+    }
+
     internal fun u16(bytes: ByteArray, offset: Int): Int =
         ((bytes[offset].toInt() and 0xFF) shl 8) or (bytes[offset + 1].toInt() and 0xFF)
 
