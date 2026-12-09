@@ -20,6 +20,9 @@
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <!-- Parental DNS lock: never granted by installing. Only if the parent grants it via adb, the launcher can put
+         Private DNS back to AdGuard Family by itself. Removed from the Google Play build. -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
 
     <queries>
         <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent>
@@ -152,6 +155,15 @@
             android:label="Стоп-экран"
             android:theme="@style/Theme.Launcher.Settings"
             android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".stop.GuardBlockActivity"
+            android:exported="false"
+            android:label="Родительский контроль"
+            android:theme="@style/Theme.Launcher.Settings"
+            android:launchMode="singleTask"
+            android:excludeFromRecents="true"
+            android:taskAffinity="${applicationId}.guard" />
 
         <receiver
             android:name=".stop.StopAdminReceiver"

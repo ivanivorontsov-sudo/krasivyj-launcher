@@ -32,14 +32,22 @@ class DnsVpnService : VpnService() {
     @Volatile private var worker: Thread? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val locked = org.ivanivorontsov.launcher.stop.ParentShield.dnsLockActive()
         if (intent?.action == ACTION_STOP) {
+            // Parental DNS lock: only the password-unlocked Stop Screen settings may switch DNS off.
+            if (locked && intent.getBooleanExtra(EXTRA_AUTHORIZED, false).not()) {
+                android.widget.Toast.makeText(this, "DNS закреплён родительским контролем (Стоп-экран)", android.widget.Toast.LENGTH_LONG).show()
+                if (tunnelUp) return START_STICKY
+                stopSelf()
+                return START_NOT_STICKY
+            }
             stopTunnel()
             stopSelf()
             return START_NOT_STICKY
         }
 
-        val family = intent?.getBooleanExtra(EXTRA_FAMILY, false)
-            ?: getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(EXTRA_FAMILY, false)
+        val family = locked || (intent?.getBooleanExtra(EXTRA_FAMILY, false)
+            ?: getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(EXTRA_FAMILY, false))
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(EXTRA_FAMILY, family).apply()
 
         startForeground(NOTIFICATION_ID, notification(family))
@@ -51,6 +59,8 @@ class DnsVpnService : VpnService() {
         synchronized(lifecycleLock) {
             val session = generation.incrementAndGet()
             running.set(true)
+            startedAt = android.os.SystemClock.elapsedRealtime()
+            tunnelFamily = family
 
             // Invalidate and close the previous session before the replacement is established.
             runCatching { tun?.close() }
@@ -90,6 +100,7 @@ class DnsVpnService : VpnService() {
                 }
             }
             if (!accepted) return
+            tunnelUp = true
 
             prefs.edit()
                 .putBoolean(KEY_ENABLED, true)
@@ -144,6 +155,7 @@ class DnsVpnService : VpnService() {
                 if (generation.get() == session) {
                     if (tun === sessionTun) tun = null
                     running.set(false)
+                    tunnelUp = false
                     worker = null
                     prefs.edit().putBoolean(KEY_ENABLED, false).apply()
                     if (failed) prefs.edit().putBoolean(KEY_ERROR, true).apply()
@@ -203,6 +215,7 @@ class DnsVpnService : VpnService() {
             tun = null
             worker?.interrupt()
             worker = null
+            tunnelUp = false
         }
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, false).apply()
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -210,6 +223,7 @@ class DnsVpnService : VpnService() {
 
     override fun onRevoke() {
         stopTunnel()
+        org.ivanivorontsov.launcher.stop.ParentShield.onOwnVpnRevoked()
         super.onRevoke()
     }
 
@@ -250,6 +264,12 @@ class DnsVpnService : VpnService() {
         const val ACTION_START = "org.ivanivorontsov.launcher.DNS_START"
         const val ACTION_STOP = "org.ivanivorontsov.launcher.DNS_STOP"
         const val EXTRA_FAMILY = "family_dns"
+        /** Set only by the password-unlocked Stop Screen settings: allows switching DNS off under the lock. */
+        const val EXTRA_AUTHORIZED = "authorized"
+        /** The tunnel is established (the launcher's own VPN is the active one). */
+        @Volatile var tunnelUp = false
+        @Volatile var tunnelFamily = false
+        @Volatile var startedAt = 0L
         const val PREFS = "uyut_dns"
         const val KEY_ERROR = "dns_error"
         const val KEY_ENABLED = "enabled"

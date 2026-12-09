@@ -351,6 +351,8 @@ private fun MainPage(go: (Page) -> Unit) {
     fun requestWeakening(title: String, action: () -> Unit) { action() }
     fun changeSettings(next: Settings, title: String) { upd { settings = next } }
     var pendingDnsFamily by remember { mutableStateOf(false) }
+    var pgVer by remember { mutableIntStateOf(0) }
+    val pg = remember(pgVer, tick) { ParentShield.settings }
     val dnsPrefs = remember { ctx.getSharedPreferences(DnsVpnService.PREFS, android.content.Context.MODE_PRIVATE) }
     var dnsEnabled by remember(tick) { mutableStateOf(dnsPrefs.getBoolean(DnsVpnService.KEY_ENABLED, false)) }
     var dnsError by remember(tick) { mutableStateOf(dnsPrefs.getBoolean(DnsVpnService.KEY_ERROR, false)) }
@@ -378,11 +380,13 @@ private fun MainPage(go: (Page) -> Unit) {
             androidx.core.content.ContextCompat.startForegroundService(ctx, Intent(ctx, DnsVpnService::class.java).putExtra(DnsVpnService.EXTRA_FAMILY, family))
         } else {
             StopActivity.keepEditingUnlockedForExternalActivity = true
+            ParentShield.allowVpnConsentFor(60_000)
             dnsPermission.launch(permissionIntent)
         }
     }
     fun disconnectDns() {
-        ctx.startService(Intent(ctx, DnsVpnService::class.java).setAction(DnsVpnService.ACTION_STOP))
+        // Authorized: this screen is only editable after the Stop Screen password.
+        ctx.startService(Intent(ctx, DnsVpnService::class.java).setAction(DnsVpnService.ACTION_STOP).putExtra(DnsVpnService.EXTRA_AUTHORIZED, true))
         dnsEnabled = false
     }
 
@@ -434,13 +438,21 @@ private fun MainPage(go: (Page) -> Unit) {
                     else -> "DNS выключен."
                 }
             )
+            val dnsLocked = pg.dnsLock && view.enabled
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(enabled = !dnsEnabled, onClick = { dnsError = false; dnsUpstreamError = false; connectDns(false) }) { Text("AdGuard DNS") }
+                // Under the parental DNS lock only AdGuard Family is offered.
+                if (!dnsLocked) OutlinedButton(enabled = !dnsEnabled, onClick = { dnsError = false; dnsUpstreamError = false; connectDns(false) }) { Text("AdGuard DNS") }
                 OutlinedButton(enabled = !dnsEnabled, onClick = { dnsError = false; dnsUpstreamError = false; connectDns(true) }) { Text("Family DNS") }
             }
-            if (dnsEnabled) OutlinedButton(onClick = { disconnectDns() }) { Text("Выключить DNS") }
+            if (dnsEnabled && !dnsLocked) OutlinedButton(onClick = { disconnectDns() }) { Text("Выключить DNS") }
+            if (dnsLocked) Info("🔒 Замок DNS включён: доступен только AdGuard Family. Чтобы выключить DNS, сначала выключите замок ниже.")
             Info("Обычный AdGuard: 94.140.14.14 и резервный 94.140.15.15. Family: 94.140.14.15 и резервный 94.140.15.16. Запросы идут по IPv4 UDP/53; приложения со встроенным DoH/DoT могут использовать собственный DNS.")
         } }
+        item { ParentGuardSection(pg, view.enabled, onChange = { next -> ParentShield.update(next); pgVer++ }, ensureFamily = {
+            if (!ParentShield.restoreFamilyPrivateDns()) {
+                if (!dnsEnabled || !DnsVpnService.tunnelFamily) connectDns(true)
+            }
+        }) }
         item { Section("Дневной лимит") {
             SwitchRow("Лимит экранного времени", s.limitEnabled) { v ->
                 changeSettings(s.copy(limitEnabled = v), if (v) "Включить лимит" else "Отключить дневной лимит")
@@ -681,5 +693,93 @@ private fun HistoryPage() {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp)) {
         if (h.isEmpty()) item { Info("Пока пусто.") }
         items(h) { e -> Text("${f.format(Date(e.ts))} — ${e.detail}", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 4.dp)) }
+    }
+}
+
+/** Parental control: VPN interception + AdGuard Family DNS lock (1.4.23). Visible only after the password. */
+@Composable
+private fun ParentGuardSection(
+    pg: org.ivanivorontsov.launcher.stop.core.ParentGuardSettings,
+    stopEnabled: Boolean,
+    onChange: (org.ivanivorontsov.launcher.stop.core.ParentGuardSettings) -> Unit,
+    ensureFamily: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val detector = org.ivanivorontsov.launcher.stop.core.VpnWordDetector
+    val policy = org.ivanivorontsov.launcher.stop.core.DnsLockPolicy
+    var wordsText by remember(pg.words) { mutableStateOf(pg.words.joinToString("\n")) }
+    var exceptionsText by remember(pg.exceptions) { mutableStateOf(pg.exceptions.sorted().joinToString("\n")) }
+    var statusTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { delay(2_000); statusTick++ } }
+    val verdict = remember(statusTick, pg) { ParentShield.dnsVerdict() }
+    val deviceOwner = remember(statusTick) { ParentShield.isDeviceOwner() }
+    val secureSettings = remember(statusTick) { ParentShield.canWriteSecureSettings() }
+    val foreignVpn = remember(statusTick) { ParentShield.violation == ParentShield.Violation.VPN_ACTIVE }
+
+    Section("Родительский контроль: VPN и DNS") {
+        if (!stopEnabled) Info("Работает только когда «Стоп-экран» включён. Сейчас он выключен.")
+        if (!LockService.isEnabled) Info("⚠ Нужна служба специальных возможностей СуперСмарта (раздел «Защита»): без неё экран не проверяется.")
+
+        SwitchRow("Перехватывать VPN", pg.vpnBlock) { v -> onChange(pg.copy(vpnBlock = v)) }
+        Info("Если на экране любого приложения (Play Маркет, браузер, установщик) появляется слово из списка ниже — например «VPN», «ВПН», «прокси», Psiphon, WireGuard, — окно сразу закрывается и показывается стоп-экран. Приложения, которые умеют включать VPN, скрываются и не запускаются. Если VPN всё-таки включён, все приложения закрываются, пока его не отключат. Закрываются и системные настройки VPN. Не проверяются: сам СуперСмарт, клавиатура, телефон, SMS и исключения.")
+        if (pg.vpnBlock && stopEnabled) Info(
+            (if (foreignVpn) "⚠ Сейчас включён чужой VPN. " else "Чужой VPN не обнаружен ✓. ") +
+                "Скрыто VPN-приложений: ${ParentShield.hiddenVpnApps(true).size}."
+        )
+
+        SwitchRow("Замок DNS: только AdGuard Family", pg.dnsLock) { v ->
+            onChange(pg.copy(dnsLock = v))
+            if (v) ensureFamily()
+        }
+        Info("Пока замок включён, «Частный DNS» в настройках Android закрывается, обычный AdGuard и выключение DNS недоступны. Если DNS всё же сменили или выключили — стоп-экран с кнопкой «Вернуть AdGuard Family».")
+        if (pg.dnsLock) Info(
+            "Сейчас: " + when (verdict) {
+                org.ivanivorontsov.launcher.stop.core.DnsLockPolicy.Verdict.FAMILY_PRIVATE_DNS -> "Частный DNS = ${policy.FAMILY_HOST} ✓"
+                org.ivanivorontsov.launcher.stop.core.DnsLockPolicy.Verdict.FAMILY_VPN -> "AdGuard Family через DNS СуперСмарта ✓"
+                org.ivanivorontsov.launcher.stop.core.DnsLockPolicy.Verdict.OTHER_PRIVATE_DNS -> "⚠ Частный DNS указывает на другой сервер (${ParentShield.privateDnsHost() ?: "?"})"
+                org.ivanivorontsov.launcher.stop.core.DnsLockPolicy.Verdict.UNPROTECTED -> "⚠ AdGuard Family не включён"
+            }
+        )
+        if (pg.dnsLock) OutlinedButton(onClick = ensureFamily) { Text("Вернуть AdGuard Family сейчас") }
+
+        Spacer(Modifier.padding(4.dp))
+        Text("Слова для перехвата (по одному в строке)", style = MaterialTheme.typography.bodyLarge)
+        Info("Без звёздочек слово ищется целиком («прокси», Psiphon3). «*» в начале или в конце разрешает любые буквы с этой стороны: «*vpn*» найдёт ExpressVPN и VPNhub, «v2ray*» — v2rayNG. Регистр и «ё» не важны.")
+        OutlinedTextField(wordsText, { wordsText = it }, modifier = Modifier.fillMaxWidth(), minLines = 4, maxLines = 10)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                val list = detector.parseWordList(wordsText)
+                if (list.isEmpty()) Toast.makeText(ctx, "Список пуст — оставлен прежний", Toast.LENGTH_SHORT).show()
+                else { onChange(pg.copy(words = list)); Toast.makeText(ctx, "Сохранено слов: ${list.size}", Toast.LENGTH_SHORT).show() }
+            }) { Text("Сохранить слова") }
+            OutlinedButton(onClick = { onChange(pg.copy(words = detector.DEFAULT_WORDS)) }) { Text("Стандартные") }
+        }
+
+        Spacer(Modifier.padding(4.dp))
+        Text("Исключения (имена пакетов)", style = MaterialTheme.typography.bodyLarge)
+        Info("Здесь слова не проверяются, и эти приложения не скрываются как VPN. Например, банк, который пишет «обнаружен VPN»: ru.sberbankmobile.")
+        OutlinedTextField(exceptionsText, { exceptionsText = it }, modifier = Modifier.fillMaxWidth(), minLines = 2, maxLines = 6)
+        Button(onClick = {
+            val set = exceptionsText.split('\n', ',', ';', ' ').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            onChange(pg.copy(exceptions = set))
+            Toast.makeText(ctx, "Исключений: ${set.size}", Toast.LENGTH_SHORT).show()
+        }) { Text("Сохранить исключения") }
+
+        Spacer(Modifier.padding(4.dp))
+        Text("Усиленный режим (по желанию, через компьютер)", style = MaterialTheme.typography.bodyLarge)
+        Info(
+            "Права на изменение «Частного DNS»: " + (if (secureSettings) "есть ✓ — DNS возвращается на AdGuard Family сам." else "нет. Можно выдать один раз по USB: adb shell pm grant ${ctx.packageName} android.permission.WRITE_SECURE_SETTINGS") +
+                "\nВладелец устройства (Device Owner): " + (if (deviceOwner) "да ✓ — Android сам запрещает менять VPN и «Частный DNS»." else "нет. Только на телефоне без аккаунтов: adb shell dpm set-device-owner ${ctx.packageName}/.stop.StopAdminReceiver")
+        )
+        if (deviceOwner) OutlinedButton(onClick = {
+            runCatching {
+                val dpm = ctx.getSystemService(android.app.admin.DevicePolicyManager::class.java)
+                val admin = android.content.ComponentName(ctx, StopAdminReceiver::class.java)
+                dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_VPN)
+                if (android.os.Build.VERSION.SDK_INT >= 29) dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_PRIVATE_DNS)
+                @Suppress("DEPRECATION") dpm.clearDeviceOwnerApp(ctx.packageName)
+            }.onSuccess { StopGuard.store.log(HistoryEntry.SETTINGS, "Сняты права владельца устройства"); Toast.makeText(ctx, "Права владельца устройства сняты", Toast.LENGTH_LONG).show() }
+                .onFailure { Toast.makeText(ctx, "Не удалось: ${it.message}", Toast.LENGTH_LONG).show() }
+        }) { Text("Снять права владельца устройства") }
     }
 }

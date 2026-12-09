@@ -19,6 +19,7 @@ TEXTS = {  # license id -> asset file (full text)
     "MIT-onnxruntime": "onnxruntime-LICENSE.txt",
     "onnxruntime-notices": "onnxruntime-ThirdPartyNotices.txt",
     "MIT-rubert-tiny2": "rubert-tiny2-MIT.txt",
+    "MIT-PrivateDNSAndroid": "PrivateDNSAndroid-MIT.txt",
 }
 LIBS = [
     {"name": "ONNX Runtime", "version": "1.30.0", "author": "© Microsoft Corporation", "license": "MIT", "text": "MIT-onnxruntime",
@@ -33,6 +34,8 @@ LIBS = [
     {"name": "Kotlin Standard Library", "version": "2.0", "author": "© JetBrains s.r.o. and Kotlin contributors", "license": "Apache-2.0", "text": "Apache-2.0", "url": "https://kotlinlang.org"},
     {"name": "kotlinx.coroutines", "version": "1.9.0", "author": "© JetBrains s.r.o.", "license": "Apache-2.0", "text": "Apache-2.0", "url": "https://github.com/Kotlin/kotlinx.coroutines"},
     {"name": "kotlinx.serialization", "version": "1.7.3", "author": "© JetBrains s.r.o.", "license": "Apache-2.0", "text": "Apache-2.0", "url": "https://github.com/Kotlin/kotlinx.serialization"},
+    {"name": "PrivateDNSAndroid (приём записи «Частного DNS»)", "version": "идея и ключи настроек", "author": "© Maksim Karasev", "license": "MIT", "text": "MIT-PrivateDNSAndroid",
+     "use": "замок DNS: возврат «Частного DNS» на AdGuard Family при выданном через adb разрешении", "url": "https://github.com/karasevm/PrivateDNSAndroid"},
 ]
 STYLE_WORDS = r"\s+(Thin|ExtraLight|Extra Light|Light|Regular|Medium|SemiBold|Semi Bold|Bold|ExtraBold|Black)$"
 
