@@ -251,6 +251,7 @@ object ParentShield {
 
     /** Starts the launcher's own DNS-only VPN in Family mode if Android already allowed it (no dialog needed). */
     fun startFamilyVpnIfPermitted(): Boolean {
+        if (DnsVpnService.privateDnsStrict(ctx)) return false
         if (runCatching { VpnService.prepare(ctx) }.getOrNull() != null) return false
         return runCatching {
             androidx.core.content.ContextCompat.startForegroundService(
@@ -277,6 +278,11 @@ object ParentShield {
             }
         }
         runCatching {
+            // Opt-in and broad: no Wi-Fi settings at all (also no connecting to a new network).
+            if (dns && cached.lockWifi) dpm.addUserRestriction(a, UserManager.DISALLOW_CONFIG_WIFI)
+            else dpm.clearUserRestriction(a, UserManager.DISALLOW_CONFIG_WIFI)
+        }
+        runCatching {
             if (vpn) dpm.addUserRestriction(a, UserManager.DISALLOW_CONFIG_VPN)
             else dpm.clearUserRestriction(a, UserManager.DISALLOW_CONFIG_VPN)
         }
@@ -288,6 +294,14 @@ object ParentShield {
     fun check(fromTick: Boolean) {
         if (BuildConfig.PLAY || !::ctx.isInitialized) return
         if (!anyActive()) { violation = null; return }
+        // Strict Private DNS + our DNS tunnel = no DNS at all (Android cannot reach the DoT resolver through the
+        // tunnel's routes). Strict family DNS already filters, so the tunnel is shut down instead.
+        if (DnsVpnService.tunnelUp && DnsVpnService.privateDnsStrict(ctx)) {
+            StopGuard.store.log(HistoryEntry.SETTINGS, "DNS-VPN выключен: включён «Частный DNS» с именем хоста")
+            ctx.startService(Intent(ctx, DnsVpnService::class.java).setAction(DnsVpnService.ACTION_STOP).putExtra(DnsVpnService.EXTRA_AUTHORIZED, true))
+            h.postDelayed({ check(fromTick = false) }, 1_500)
+            return
+        }
         var v: Violation? = null
         if (vpnBlockActive() && DnsLockPolicy.isForeignVpn(vpnTransportActive(), ownVpnRunning())) v = Violation.VPN_ACTIVE
         if (v == null && dnsLockActive()) {

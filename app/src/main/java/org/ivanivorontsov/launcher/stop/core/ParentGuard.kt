@@ -15,6 +15,8 @@ import java.util.Locale
 data class ParentGuardSettings(
     val vpnBlock: Boolean = false,
     val dnsLock: Boolean = false,
+    /** Device Owner only, opt-in: forbid changing Wi-Fi settings altogether (DISALLOW_CONFIG_WIFI). */
+    val lockWifi: Boolean = false,
     /** Words/phrases searched on screen. A leading «*» matches anywhere inside a word. */
     val words: List<String> = VpnWordDetector.DEFAULT_WORDS,
     /** Packages where on-screen words are never checked (e.g. a banking app that shows «VPN detected»). */
@@ -24,6 +26,7 @@ data class ParentGuardSettings(
         put("version", VERSION)
         put("vpnBlock", vpnBlock)
         put("dnsLock", dnsLock)
+        put("lockWifi", lockWifi)
         put("words", JSONArray(words))
         put("exceptions", JSONArray(exceptions.sorted()))
     }
@@ -41,6 +44,7 @@ data class ParentGuardSettings(
             return ParentGuardSettings(
                 vpnBlock = o.optBoolean("vpnBlock", DEFAULTS.vpnBlock),
                 dnsLock = o.optBoolean("dnsLock", DEFAULTS.dnsLock),
+                lockWifi = o.optBoolean("lockWifi", DEFAULTS.lockWifi),
                 words = words?.takeIf { it.isNotEmpty() } ?: DEFAULTS.words,
                 exceptions = exceptions ?: DEFAULTS.exceptions,
             )
@@ -191,23 +195,64 @@ object DnsLockPolicy {
     // ---------------- Settings pages (Accessibility) ----------------
 
     private val PRIVATE_DNS_TITLES = listOf(
-        "частный dns", "персональный dns", "личный dns", "private dns", "приватный dns", "защищенный dns", "частный днс"
+        "частный dns", "персональный dns", "личный dns", "private dns", "приватный dns", "защищенный dns", "частный днс",
+        "персональный днс", "dns через tls", "dns-over-tls", "secure dns", "безопасный dns"
     )
     private val PRIVATE_DNS_EDITOR_MARKERS = listOf(
         "имя хоста", "hostname", "host name", "указать хост", "указанный поставщик", "поставщик частного dns",
-        "поставщика персонального dns", "private dns provider", "specified provider", "dns-over-tls"
+        "поставщика персонального dns", "поставщика частного dns", "private dns provider", "specified provider",
+        "dns-over-tls", "сохранить", "save"
     )
     private val VPN_PAGE_MARKERS = listOf(
         "добавить vpn", "add vpn", "постоянная vpn", "постоянный vpn", "always-on vpn", "блокировать соединения без vpn",
         "block connections without vpn", "профиль vpn", "vpn profile", "настройки vpn", "vpn settings"
     )
 
+    /**
+     * Pages where a DNS server can be typed in: Wi-Fi «Изменить сеть» → «Дополнительно» → IP settings
+     * (Android, ColorOS/realme, HiOS/Tecno, MIUI, One UI), «Статический»/Static, fields «DNS 1» / «DNS 2».
+     * Patterns avoid phrases like «настройки IP-телефонии».
+     */
+    private const val B = "(?<![\\p{L}\\p{N}])"          // left word boundary (Cyrillic-safe)
+    private const val E = "(?![\\p{L}\\p{N}])"          // right word boundary
+    private val WIFI_IP_EDITOR = listOf(
+        Regex(B + "dns ?[12]" + E), Regex(B + "днс ?[12]" + E), Regex(B + "dns[ -]?сервер ?[12]" + E),
+        Regex("настройки ip" + E + "(?!-)"), Regex("параметры ip" + E + "(?!-)"), Regex("режим ip" + E + "(?!-)"),
+        Regex("ip settings"), Regex("ip assignment"), Regex(B + "ip mode"),
+        Regex("статический ip"), Regex("static ip"), Regex("ручная настройка ip"),
+        Regex("длина префикса"), Regex("network prefix length"), Regex("prefix length"),
+        Regex("primary dns"), Regex("secondary dns"), Regex("основной dns"), Regex("альтернативный dns"),
+    )
+    private val DNS_WORD = Regex(B + "dns" + E + "|днс|" + B + "dns-")
+
     val SETTINGS_PACKAGES = setOf(
         "com.android.settings", "com.coloros.settings", "com.oplus.settings", "com.samsung.android.settings",
         "com.miui.securitycenter", "com.android.vpndialogs", "com.oplus.wirelesssettings", "com.coloros.wirelesssettings",
+        "com.android.settings.intelligence", "com.google.android.settings.intelligence", "com.transsion.settings",
+        "com.android.wifi.dialog", "com.google.android.wifi.dialog", "com.android.wifi.resources",
+        "com.samsung.android.settings.intelligence", "com.miui.settings",
     )
 
     fun isSettingsPackage(pkg: String) = pkg in SETTINGS_PACKAGES
+
+    /** Settings search (AOSP: settings.intelligence) — typing «DNS» / «VPN» there is a way around the page checks. */
+    fun isSearchPage(pkg: String, className: CharSequence?): Boolean {
+        if (!isSettingsPackage(pkg)) return false
+        if (pkg.endsWith("settings.intelligence")) return true
+        val cls = className?.toString()?.lowercase(Locale.ROOT).orEmpty()
+        return cls.contains("search")
+    }
+
+    fun mentionsDns(text: String): Boolean = DNS_WORD.containsMatchIn(VpnWordDetector.normalize(text))
+
+    /** An editor in which DNS servers / static IP can be changed (Wi-Fi network edit, advanced options). */
+    fun isWifiDnsEditor(pkg: String, className: CharSequence?, pageText: String): Boolean {
+        if (!isSettingsPackage(pkg)) return false
+        val cls = className?.toString()?.lowercase(Locale.ROOT).orEmpty()
+        if (cls.contains("ipsettings") || cls.contains("staticip") || cls.contains("dnssettings")) return true
+        val t = VpnWordDetector.normalize(pageText)
+        return WIFI_IP_EDITOR.any { it.containsMatchIn(t) }
+    }
 
     /** Private DNS chooser (dialog or page) — not the network list that merely shows the summary row. */
     fun isPrivateDnsPage(pkg: String, className: CharSequence?, pageText: String): Boolean {

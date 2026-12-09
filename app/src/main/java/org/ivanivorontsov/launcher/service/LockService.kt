@@ -144,18 +144,29 @@ class LockService : AccessibilityService() {
             pkg in org.ivanivorontsov.launcher.stop.ParentShield.settings.exceptions ||
             pkg in StopGuard.protectedPackages()
 
+    private fun searchLike(pkg: String): Boolean = rootInActiveWindow?.packageName?.toString()?.endsWith("settings.intelligence") == true
+
     /** Content/typing events: throttled re-scan of the active window (Play Market search results etc.). */
     private fun onGuardContentEvent(e: AccessibilityEvent) {
         val shield = org.ivanivorontsov.launcher.stop.ParentShield
         if (!StopGuard.view.value.enabled || !shield.anyActive()) return
         val pkg = e.packageName?.toString() ?: return
         if (guardSkips(pkg)) return
-        if (e.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED && shield.vpnBlockActive() &&
-            !shield.allowedNow() && !org.ivanivorontsov.launcher.stop.core.DnsLockPolicy.isSettingsPackage(pkg)
-        ) {
-            // Typing «vpn» in a search field: react on the typed text itself, no tree walk.
+        if (e.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED && !shield.allowedNow()) {
+            val policy = org.ivanivorontsov.launcher.stop.core.DnsLockPolicy
             val typed = e.text?.joinToString(" ").orEmpty()
-            org.ivanivorontsov.launcher.stop.core.VpnWordDetector.find(typed, shield.terms)?.let { closeForWord(pkg, it); return }
+            // Settings search: «DNS» / «VPN» typed there leads straight to the protected pages.
+            if (policy.isSearchPage(pkg, e.className) || (policy.isSettingsPackage(pkg) && typed.isNotEmpty() && e.className?.contains("EditText") == true && searchLike(pkg))) {
+                if (shield.dnsLockActive() && policy.mentionsDns(typed)) {
+                    closeWindow(pkg, org.ivanivorontsov.launcher.stop.GuardBlockActivity.REASON_DNS_SETTINGS, null, back = true); return
+                }
+                if (shield.vpnBlockActive()) {
+                    org.ivanivorontsov.launcher.stop.core.VpnWordDetector.find(typed, shield.terms)?.let { closeForWord(pkg, it); return }
+                }
+            } else if (shield.vpnBlockActive() && !policy.isSettingsPackage(pkg)) {
+                // Typing «vpn» in a search field: react on the typed text itself, no tree walk.
+                org.ivanivorontsov.launcher.stop.core.VpnWordDetector.find(typed, shield.terms)?.let { closeForWord(pkg, it); return }
+            }
         }
         if (guardScanPending) return
         guardScanPending = true
@@ -190,7 +201,7 @@ class LockService : AccessibilityService() {
         if (settingsPkg && shield.vpnBlockActive() && policy.isVpnSettingsPage(pkg, className, "")) {
             closeWindow(pkg, block.REASON_VPN_SETTINGS, null, back = true); return true
         }
-        if (settingsPkg && shield.dnsLockActive() && policy.isPrivateDnsPage(pkg, className, "")) {
+        if (settingsPkg && shield.dnsLockActive() && (policy.isPrivateDnsPage(pkg, className, "") || policy.isWifiDnsEditor(pkg, className, ""))) {
             closeWindow(pkg, block.REASON_DNS_SETTINGS, null, back = true); return true
         }
         if (settingsPkg && !shield.anyActive()) return false
@@ -202,8 +213,17 @@ class LockService : AccessibilityService() {
             if (shield.vpnBlockActive() && policy.isVpnSettingsPage(pkg, className, text)) {
                 closeWindow(pkg, block.REASON_VPN_SETTINGS, null, back = true); return true
             }
-            if (shield.dnsLockActive() && policy.isPrivateDnsPage(pkg, className, text)) {
+            if (shield.dnsLockActive() && (policy.isPrivateDnsPage(pkg, className, text) || policy.isWifiDnsEditor(pkg, className, text))) {
                 closeWindow(pkg, block.REASON_DNS_SETTINGS, null, back = true); return true
+            }
+            if (policy.isSearchPage(pkg, className)) {
+                // Settings search results/query mentioning DNS or VPN.
+                if (shield.dnsLockActive() && policy.mentionsDns(text)) {
+                    closeWindow(pkg, block.REASON_DNS_SETTINGS, null, back = true); return true
+                }
+                if (shield.vpnBlockActive()) {
+                    org.ivanivorontsov.launcher.stop.core.VpnWordDetector.find(text, shield.terms)?.let { closeForWord(pkg, it); return true }
+                }
             }
             return false
         }
