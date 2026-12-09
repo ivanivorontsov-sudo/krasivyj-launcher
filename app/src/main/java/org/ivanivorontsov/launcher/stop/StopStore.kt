@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.util.Base64
 import org.ivanivorontsov.launcher.stop.core.GuardState
 import org.ivanivorontsov.launcher.stop.core.HistoryEntry
+import org.ivanivorontsov.launcher.stop.core.ParentGuardSettings
 import org.ivanivorontsov.launcher.stop.core.Passcode
 import org.ivanivorontsov.launcher.stop.core.Settings
 import org.json.JSONArray
@@ -31,6 +32,11 @@ class StopStore(context: Context) {
     var settings: Settings
         get() = p.getString(K_SETTINGS, null)?.let { runCatching { Settings.fromJson(JSONObject(it), DEFAULTS) }.getOrNull() } ?: DEFAULTS
         set(v) { p.edit().putString(K_SETTINGS, v.toJson().toString()).apply() }
+
+    /** VPN interception + AdGuard Family DNS lock (1.4.23). Missing in older versions -> both off. */
+    var parentGuard: ParentGuardSettings
+        get() = ParentGuardSettings.parse(p.getString(K_PARENT_GUARD, null))
+        set(v) { p.edit().putString(K_PARENT_GUARD, v.toJson().toString()).apply() }
 
     var state: GuardState
         get() = p.getString(K_STATE, null)?.let { runCatching { GuardState.fromJson(JSONObject(it)) }.getOrNull() } ?: GuardState()
@@ -98,6 +104,7 @@ class StopStore(context: Context) {
         /** In Уют the limit starts switched off: the mode is often used only to hide forbidden apps. */
         val DEFAULTS = Settings(limitEnabled = false, warningsEnabled = true, finalWarning = false)
         private const val K_ENABLED = "enabled"; private const val K_BLOCKED = "blocked"; private const val K_SETTINGS = "settings"
+        private const val K_PARENT_GUARD = "parent_guard"
         private const val K_STATE = "state"; private const val K_HISTORY = "history"
         private const val K_PW_HASH = "pw_hash"; private const val K_PW_SALT = "pw_salt"; private const val K_PW_ITERS = "pw_iters"
         private const val K_RC_HASH = "rc_hash"; private const val K_RC_SALT = "rc_salt"

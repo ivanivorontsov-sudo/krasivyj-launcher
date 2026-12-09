@@ -79,7 +79,8 @@ object StopGuard {
                 if (action != Intent.ACTION_SCREEN_OFF) schedule()
             }
         }, f, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
-        io.launch { LauncherApp.instance.apps.apps.collect { publish() } }
+        io.launch { LauncherApp.instance.apps.apps.collect { publish(); ParentShield.refreshVpnApps() } }
+        ParentShield.init(ctx)
         tick(forceUsageRefresh = true); schedule()
     }
 
@@ -184,6 +185,7 @@ object StopGuard {
             else -> {}
         }
         publish()
+        ParentShield.check(fromTick = true)
     }
 
     /** Recomputes the hidden set (also when the app list or settings change). */
@@ -196,7 +198,7 @@ object StopGuard {
         val own = ctx.packageName
         val keep = protectedPackages()
         val hidden = if (!enabled) emptySet() else {
-            val base = store.blocked - keep
+            val base = store.blocked + ParentShield.hiddenVpnApps(enabled) - keep
             if (!paused) base else {
                 val allowed = s.whitelist + keep
                 base + LauncherApp.instance.apps.apps.value.map { it.pkg }.filter { it !in allowed }
@@ -204,12 +206,14 @@ object StopGuard {
         } - own
         val until = if (!paused) 0L else if (st.lockReason == Engine.REASON_SCHEDULE)
             Engine.windowEnd(System.currentTimeMillis(), ZoneId.systemDefault(), s.scheduleStartMin, s.scheduleEndMin) else st.periodEnd
+        val wasEnabled = _view.value.enabled
         _view.value = StopView(enabled, paused, st.lockReason, st.usedMs,
             if (enabled && s.limitEnabled) Engine.remainingMs(s, st, org.ivanivorontsov.launcher.stop.core.EngineConfig()).coerceAtLeast(0) else null,
             until, hidden)
         // The system accessibility service remains enabled for other gestures, but it should not
         // receive global window events while Stop Screen is off.
         org.ivanivorontsov.launcher.service.LockService.refreshEventSubscription()
+        if (wasEnabled != enabled) h.post { ParentShield.onStopToggled() }
         schedule()
     }
 

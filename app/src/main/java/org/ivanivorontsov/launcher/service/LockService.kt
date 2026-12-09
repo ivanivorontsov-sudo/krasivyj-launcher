@@ -45,7 +45,8 @@ class LockService : AccessibilityService() {
         val config = runCatching { org.ivanivorontsov.launcher.LauncherApp.instance.store.config.value }.getOrNull()
         val trackForeground = config?.digitOverlay == true &&
             config.digitMode == org.ivanivorontsov.launcher.core.DigitMode.APP
-        val events = LockServicePolicy.eventTypes(stopEnabled, trackForeground)
+        val guardScan = stopEnabled && org.ivanivorontsov.launcher.stop.ParentShield.anyActive()
+        val events = LockServicePolicy.eventTypes(stopEnabled, trackForeground, guardScan)
         val packages = LockServicePolicy.packageNames(stopEnabled, trackForeground)
         val info = runCatching { serviceInfo }.getOrNull() ?: return
         val samePackages = if (events == 0) {
@@ -65,6 +66,12 @@ class LockService : AccessibilityService() {
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
         e ?: return
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+            e.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
+        ) {
+            onGuardContentEvent(e)
+            return
+        }
         if (e.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
 
         val state = StopGuard.view.value
@@ -85,6 +92,9 @@ class LockService : AccessibilityService() {
             returnToSuperSmart(pkg)
             return
         }
+
+        // Parental control: VPN interception and the AdGuard Family DNS lock.
+        if (guardWindow(pkg, e.className, null)) return
 
         val strictMode = runCatching { StopGuard.store.settings.strictMode }.getOrDefault(false)
         val homePickerCandidate = HomePickerPolicy.isCandidatePackage(pkg)
@@ -121,6 +131,121 @@ class LockService : AccessibilityService() {
                 "Попытка открыть защищённую страницу настроек"
             )
         }
+    }
+
+    // ---------------- parental control: VPN / DNS (1.4.23) ----------------
+
+    private var guardScanPending = false
+    private var lastGuardScan = 0L
+    private var lastGuardAction = 0L
+
+    private fun guardSkips(pkg: String): Boolean =
+        pkg == packageName || pkg == "com.android.systemui" || pkg in ime ||
+            pkg in org.ivanivorontsov.launcher.stop.ParentShield.settings.exceptions ||
+            pkg in StopGuard.protectedPackages()
+
+    /** Content/typing events: throttled re-scan of the active window (Play Market search results etc.). */
+    private fun onGuardContentEvent(e: AccessibilityEvent) {
+        val shield = org.ivanivorontsov.launcher.stop.ParentShield
+        if (!StopGuard.view.value.enabled || !shield.anyActive()) return
+        val pkg = e.packageName?.toString() ?: return
+        if (guardSkips(pkg)) return
+        if (e.eventType == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED && shield.vpnBlockActive() &&
+            !shield.allowedNow() && !org.ivanivorontsov.launcher.stop.core.DnsLockPolicy.isSettingsPackage(pkg)
+        ) {
+            // Typing «vpn» in a search field: react on the typed text itself, no tree walk.
+            val typed = e.text?.joinToString(" ").orEmpty()
+            org.ivanivorontsov.launcher.stop.core.VpnWordDetector.find(typed, shield.terms)?.let { closeForWord(pkg, it); return }
+        }
+        if (guardScanPending) return
+        guardScanPending = true
+        val delay = (lastGuardScan + GUARD_SCAN_INTERVAL_MS - SystemClock.uptimeMillis()).coerceIn(0L, GUARD_SCAN_INTERVAL_MS)
+        mainHandler.postDelayed({
+            guardScanPending = false
+            lastGuardScan = SystemClock.uptimeMillis()
+            val root = runCatching { rootInActiveWindow }.getOrNull() ?: return@postDelayed
+            val rootPkg = root.packageName?.toString() ?: return@postDelayed
+            if (!guardSkips(rootPkg)) guardWindow(rootPkg, null, root)
+        }, delay)
+    }
+
+    /**
+     * Returns true when the window was closed. Settings get page-specific checks (VPN page, Private DNS
+     * chooser); every other app gets the configurable word search.
+     */
+    private fun guardWindow(pkg: String, className: CharSequence?, knownRoot: AccessibilityNodeInfo?): Boolean {
+        val shield = org.ivanivorontsov.launcher.stop.ParentShield
+        if (!shield.anyActive() || guardSkips(pkg)) return false
+        val policy = org.ivanivorontsov.launcher.stop.core.DnsLockPolicy
+        val block = org.ivanivorontsov.launcher.stop.GuardBlockActivity
+
+        if (pkg == "com.android.vpndialogs" && shield.vpnConsentAllowed()) return false
+        if (shield.shouldBlockForeground(pkg)) {
+            closeWindow(pkg, shield.violation?.let { shield.reasonFor(it) } ?: block.REASON_VPN_ACTIVE, pkg, back = false)
+            return true
+        }
+        if (shield.allowedNow()) return false
+
+        val settingsPkg = policy.isSettingsPackage(pkg)
+        if (settingsPkg && shield.vpnBlockActive() && policy.isVpnSettingsPage(pkg, className, "")) {
+            closeWindow(pkg, block.REASON_VPN_SETTINGS, null, back = true); return true
+        }
+        if (settingsPkg && shield.dnsLockActive() && policy.isPrivateDnsPage(pkg, className, "")) {
+            closeWindow(pkg, block.REASON_DNS_SETTINGS, null, back = true); return true
+        }
+        if (settingsPkg && !shield.anyActive()) return false
+        if (!settingsPkg && !shield.vpnBlockActive()) return false
+
+        val root = knownRoot ?: runCatching { rootInActiveWindow }.getOrNull() ?: return false
+        val text = collectText(root)
+        if (settingsPkg) {
+            if (shield.vpnBlockActive() && policy.isVpnSettingsPage(pkg, className, text)) {
+                closeWindow(pkg, block.REASON_VPN_SETTINGS, null, back = true); return true
+            }
+            if (shield.dnsLockActive() && policy.isPrivateDnsPage(pkg, className, text)) {
+                closeWindow(pkg, block.REASON_DNS_SETTINGS, null, back = true); return true
+            }
+            return false
+        }
+        val word = org.ivanivorontsov.launcher.stop.core.VpnWordDetector.find(text, shield.terms) ?: return false
+        closeForWord(pkg, word)
+        return true
+    }
+
+    private fun closeForWord(pkg: String, word: String) {
+        val label = org.ivanivorontsov.launcher.LauncherApp.instance.apps.apps.value.firstOrNull { it.pkg == pkg }?.label ?: pkg
+        closeWindow(pkg, org.ivanivorontsov.launcher.stop.GuardBlockActivity.REASON_VPN_WORD, "$word\u0000$label", back = true)
+    }
+
+    private fun closeWindow(pkg: String, reason: String, detail: String?, back: Boolean) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastGuardAction < GUARD_ACTION_COOLDOWN_MS) return
+        lastGuardAction = now
+        // BACK first leaves the offending page (e.g. Play search results), then SuperSmart + the block screen.
+        if (back) performGlobalAction(GLOBAL_ACTION_BACK)
+        mainHandler.postDelayed({
+            performGlobalAction(GLOBAL_ACTION_HOME)
+            org.ivanivorontsov.launcher.stop.ParentShield.showBlock(reason, detail)
+        }, if (back) 120L else 0L)
+        StopGuard.store.log(org.ivanivorontsov.launcher.stop.core.HistoryEntry.TAMPER,
+            org.ivanivorontsov.launcher.stop.GuardBlockActivity.logText(reason, detail, pkg))
+    }
+
+    private fun collectText(root: AccessibilityNodeInfo): String {
+        val sb = StringBuilder()
+        var visited = 0
+        fun visit(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > MAX_NODE_DEPTH || visited >= GUARD_MAX_NODES || sb.length >= GUARD_MAX_CHARS) return
+            visited++
+            node.text?.let { sb.append(' ').append(it) }
+            node.contentDescription?.let { sb.append(' ').append(it) }
+            for (i in 0 until node.childCount) {
+                visit(node.getChild(i), depth + 1)
+                if (visited >= GUARD_MAX_NODES || sb.length >= GUARD_MAX_CHARS) break
+            }
+        }
+        visit(root, 0)
+        return sb.toString()
     }
 
     private fun returnToSuperSmart(blockedPackage: String) {
@@ -229,6 +354,17 @@ class LockService : AccessibilityService() {
         private const val MAX_NODE_DEPTH = 20
         private const val MAX_PAGE_TEXT_CHARS = 8_000
 
+        private const val GUARD_SCAN_INTERVAL_MS = 300L
+        private const val GUARD_ACTION_COOLDOWN_MS = 1_200L
+        private const val GUARD_MAX_NODES = 400
+        private const val GUARD_MAX_CHARS = 12_000
+
+        /** Starts an activity from the accessibility service (allowed from the background). */
+        fun startFromService(intent: Intent): Boolean {
+            val s = instance ?: return false
+            return runCatching { s.startActivity(intent); true }.getOrDefault(false)
+        }
+
         fun lock(): Boolean =
             Build.VERSION.SDK_INT >= 28 && instance?.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) == true
 
@@ -308,8 +444,11 @@ internal object HomePickerPolicy {
 
 /** The least expensive accessibility event stream that still supports the enabled features. */
 internal object LockServicePolicy {
-    fun eventTypes(stopEnabled: Boolean, trackForeground: Boolean): Int {
+    fun eventTypes(stopEnabled: Boolean, trackForeground: Boolean, guardScan: Boolean = false): Int {
         if (!stopEnabled && !trackForeground) return 0
+        // VPN interception needs page updates (search results) and typed text, not only window switches.
+        if (stopEnabled && guardScan) return AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
         return AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
     }
 

@@ -529,6 +529,15 @@
    "license": "Apache-2.0",
    "text": "Apache-2.0",
    "url": "https://github.com/Kotlin/kotlinx.serialization"
+  },
+  {
+   "name": "PrivateDNSAndroid (приём записи «Частного DNS»)",
+   "version": "идея и ключи настроек",
+   "author": "© Maksim Karasev",
+   "license": "MIT",
+   "text": "MIT-PrivateDNSAndroid",
+   "use": "замок DNS: возврат «Частного DNS» на AdGuard Family при выданном через adb разрешении",
+   "url": "https://github.com/karasevm/PrivateDNSAndroid"
   }
  ],
  "texts": {
@@ -536,6 +545,7 @@
   "Apache-2.0": "Apache-2.0.txt",
   "MIT-onnxruntime": "onnxruntime-LICENSE.txt",
   "onnxruntime-notices": "onnxruntime-ThirdPartyNotices.txt",
-  "MIT-rubert-tiny2": "rubert-tiny2-MIT.txt"
+  "MIT-rubert-tiny2": "rubert-tiny2-MIT.txt",
+  "MIT-PrivateDNSAndroid": "PrivateDNSAndroid-MIT.txt"
  }
 }
