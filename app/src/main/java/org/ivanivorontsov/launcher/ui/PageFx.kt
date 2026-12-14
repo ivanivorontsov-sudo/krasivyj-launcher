@@ -125,16 +125,20 @@ private fun GraphicsLayerScope.applyTransform(t: PageFxMath.PageTransform) {
     shadowElevation = t.shadowElevation
     transformOrigin = TransformOrigin(t.originX, t.originY)
     cameraDistance = t.cameraDistanceFactor * density
-    compositingStrategy = if (t.modulateAlpha) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto
+    compositingStrategy = when {
+        t.modulateAlpha -> CompositingStrategy.ModulateAlpha
+        t.flatten -> CompositingStrategy.Offscreen
+        else -> CompositingStrategy.Auto
+    }
 }
 
 /** Allocation-free hot path for the full-screen accordion page effect. */
 private fun GraphicsLayerScope.applyAccordionLayer(offset: Float, vertical: Boolean) {
     resetLayer()
-    // Auto for the whole gesture: ModulateAlpha kept a full-screen offscreen buffer just to fade
-    // the page, and blending that buffer with a generated wallpaper was the accordion hitch.
-    compositingStrategy = CompositingStrategy.Auto
     val fraction = PageFxMath.accordionProgress(offset)
+    // One texture while the fold moves, so Mali-G615 does not redraw every icon.
+    // At rest the buffer is dropped: a permanent full-screen layer lagged on other wallpapers.
+    compositingStrategy = if (fraction == 0f || fraction >= 1f) CompositingStrategy.Auto else CompositingStrategy.Offscreen
     if (fraction == 0f) return
     if (vertical) {
         transformOrigin = TransformOrigin(0.5f, if (offset < 0f) 1f else 0f)

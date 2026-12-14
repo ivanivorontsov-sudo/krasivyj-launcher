@@ -87,6 +87,8 @@ class LockService : AccessibilityService() {
         }
         if (!state.enabled) return
 
+        if (closeTranslatorAlice(pkg, e.className, e.text?.joinToString("\n"), walkTree = true)) return
+
         // Fast path: no view-tree traversal for ordinary blocked applications.
         if (StopGuard.isForbidden(pkg)) {
             returnToSuperSmart(pkg)
@@ -147,7 +149,37 @@ class LockService : AccessibilityService() {
     private fun searchLike(pkg: String): Boolean = rootInActiveWindow?.packageName?.toString()?.endsWith("settings.intelligence") == true
 
     /** Content/typing events: throttled re-scan of the active window (Play Market search results etc.). */
+    private var lastAliceBack = 0L
+
+    /**
+     * Yandex Translator (ru.yandex.translate) gained an Alice AI chat in 2025 and a fuller one
+     * on 11 Dec 2026. Translation stays; the chat is sent back. No extra global content stream:
+     * that stream was what made Realme UI hitch. A window change is enough for a new screen,
+     * and a content event is used only when the parental scanner is already subscribed.
+     */
+    private fun closeTranslatorAlice(pkg: String, className: CharSequence?, text: String?, walkTree: Boolean): Boolean {
+        if (!org.ivanivorontsov.launcher.stop.core.TranslatorAlice.isTranslator(pkg)) return false
+        val hit = org.ivanivorontsov.launcher.stop.core.TranslatorAlice.isAliceScreen(pkg, className, text) ||
+            (walkTree && runCatching { rootInActiveWindow }.getOrNull()?.let { root ->
+                org.ivanivorontsov.launcher.stop.core.TranslatorAlice.isAliceScreen(pkg, className, collectText(root))
+            } == true)
+        if (!hit) return false
+        val now = SystemClock.uptimeMillis()
+        if (now - lastAliceBack < 800L) return true
+        lastAliceBack = now
+        performGlobalAction(GLOBAL_ACTION_BACK)
+        StopGuard.store.log(
+            org.ivanivorontsov.launcher.stop.core.HistoryEntry.TAMPER,
+            "Закрыт чат Алисы в Яндекс Переводчике"
+        )
+        return true
+    }
+
     private fun onGuardContentEvent(e: AccessibilityEvent) {
+        val earlyPkg = e.packageName?.toString()
+        if (StopGuard.view.value.enabled && earlyPkg != null &&
+            closeTranslatorAlice(earlyPkg, e.className, e.text?.joinToString("\n"), walkTree = false)
+        ) return
         val shield = org.ivanivorontsov.launcher.stop.ParentShield
         if (!StopGuard.view.value.enabled || !shield.anyActive()) return
         val pkg = e.packageName?.toString() ?: return

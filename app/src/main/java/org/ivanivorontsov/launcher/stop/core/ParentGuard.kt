@@ -22,6 +22,17 @@ data class ParentGuardSettings(
     /** Packages where on-screen words are never checked (e.g. a banking app that shows «VPN detected»). */
     val exceptions: Set<String> = emptySet(),
 ) {
+    /** Turning a lock off, dropping a word or adding an exception makes protection weaker. */
+    fun isLoosening(next: ParentGuardSettings): Boolean {
+        if (vpnBlock && !next.vpnBlock) return true
+        if (dnsLock && !next.dnsLock) return true
+        if (lockWifi && !next.lockWifi) return true
+        if (!exceptions.containsAll(next.exceptions)) return true
+        val kept = words.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val nextWords = next.words.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        return !nextWords.containsAll(kept)
+    }
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("version", VERSION)
         put("vpnBlock", vpnBlock)

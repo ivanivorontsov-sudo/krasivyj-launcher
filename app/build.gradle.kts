@@ -14,8 +14,8 @@ val ksProps = Properties().apply {
 }
 fun signingValue(key: String, env: String): String? = System.getenv(env) ?: ksProps.getProperty(key)
 
-val appVersionCode = (System.getenv("VERSION_CODE") ?: "1650").toInt()
-val appVersionName = System.getenv("VERSION_NAME") ?: "1.4.25"
+val appVersionCode = (System.getenv("VERSION_CODE") ?: "1660").toInt()
+val appVersionName = System.getenv("VERSION_NAME") ?: "1.4.26"
 
 android {
     namespace = "org.ivanivorontsov.launcher"

@@ -60,11 +60,6 @@ class PageFxMathTest {
                 assertTrue("Accordion stays visible as a zero-width hinge", atP1.visible && atM1.visible)
                 val beforeEdge = PageFxMath.pageTransform(effect, 1f - PageFxMath.SETTLE_EPS / 2f, w)
                 assertTrue("Accordion approaches the edge continuously", beforeEdge.scaleX in 0f..1f)
-            } else if (effect == PageEffect.STACK) {
-                assertTrue("parked previous card stays drawn for the reverse swipe", atM1.visible && atM1.alpha == 1f)
-                assertEquals(PageFxMath.STACK_PEEK_PX, atM1.translationX, 0f)
-                assertTrue(atP1.visible && atP1.alpha == 1f)
-                assertEquals(-w + PageFxMath.STACK_PEEK_PX, atP1.translationX, 0.5f)
             } else {
                 assertFalse("$effect at +1 must be hidden, got $atP1", atP1.visible)
                 assertFalse("$effect at -1 must be hidden, got $atM1", atM1.visible)
@@ -93,11 +88,11 @@ class PageFxMathTest {
         assertTrue(top.visible && top.identity)
         val parked = PageFxMath.pageTransform(PageEffect.STACK, 1f, w)
         val incoming = PageFxMath.pageTransform(PageEffect.STACK, -1f, w)
-        assertTrue("parked cards stay opaque so the reverse swipe does not rasterize them", parked.visible && incoming.visible)
-        assertEquals(1f, parked.alpha, 0f)
-        assertEquals(1f, incoming.alpha, 0f)
-        val further = PageFxMath.pageTransform(PageEffect.STACK, 2f, w)
-        assertTrue(further.translationX < -w)
+        assertFalse("a finished swipe must not leave the neighbour on screen", parked.visible)
+        assertFalse(incoming.visible)
+        assertEquals(0f, parked.alpha, 0f)
+        assertTrue(parked.translationX >= w)
+        assertTrue(incoming.translationX <= -w)
     }
 
     @Test fun verticalSettledOffsetsShowExactlyOneIdentityPage() {
@@ -115,11 +110,6 @@ class PageFxMathTest {
                     assertEquals(1f, edge.alpha, 0f)
                     assertFalse(edge.modulateAlpha)
                 }
-            } else if (effect == PageEffect.STACK) {
-                assertEquals(PageFxMath.STACK_PEEK_PX, atM1.translationY, 0f)
-                assertEquals(0f, atM1.translationX, 0f)
-                assertTrue(atM1.visible && atP1.visible)
-                assertEquals(-h + PageFxMath.STACK_PEEK_PX, atP1.translationY, 0.5f)
             } else {
                 assertFalse("$effect vertical +1 visible $atP1", atP1.visible)
                 assertFalse("$effect vertical -1 visible $atM1", atM1.visible)
@@ -219,11 +209,25 @@ class PageFxMathTest {
 
     @Test fun reverseStackNeighborIsAlreadyDrawn() {
         val prev = PageFxMath.pageTransform(PageEffect.STACK, -1f, 1080f)
-        assertTrue(prev.visible)
-        assertEquals(1f, prev.alpha, 0f)
-        assertEquals(PageFxMath.STACK_PEEK_PX, prev.translationX, 0f)
+        assertFalse(prev.visible)
+        assertEquals(0f, prev.alpha, 0f)
+        assertTrue(prev.translationX <= -1080f)
         val mid = PageFxMath.pageTransform(PageEffect.STACK, -0.5f, 1080f)
         assertTrue(mid.identity)
+    }
+
+    @Test fun cubeFlattensIconsOnlyWhileThePageIsTurning() {
+        val moving = PageFxMath.pageTransform(PageEffect.CUBE_IN, 0.4f, 1080f)
+        val rest = PageFxMath.pageTransform(PageEffect.CUBE_IN, 0f, 1080f)
+        val gone = PageFxMath.pageTransform(PageEffect.CUBE_IN, 1f, 1080f)
+        assertTrue(moving.flatten)
+        assertFalse(rest.flatten)
+        assertFalse(gone.flatten)
+        val fold = PageFxMath.pageTransform(PageEffect.ACCORDION, 0.4f, 1080f)
+        val foldedAway = PageFxMath.pageTransform(PageEffect.ACCORDION, 1f, 1080f)
+        assertTrue(fold.flatten)
+        assertEquals(0f, foldedAway.scaleX, 0f)
+        assertFalse(foldedAway.flatten)
     }
 
 }

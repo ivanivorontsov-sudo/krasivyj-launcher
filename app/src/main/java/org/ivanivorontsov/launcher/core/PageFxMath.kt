@@ -104,6 +104,12 @@ object PageFxMath {
         val shadowElevation: Float = 0f,
         val modulateAlpha: Boolean = false,
         val cameraDistanceFactor: Float = 24f,
+        /**
+         * Realme 15 5G: Mali-G615 MC2 (2 ядра) и 144 Гц при 1080×2392.
+         * Поворот страницы из отдельных слоёв иконок даёт мелкий лаг на каждой иконке.
+         * Один offscreen-слой на время жеста крутит уже собранную страницу.
+         */
+        val flatten: Boolean = false,
     ) {
         val visible: Boolean get() = alpha > 0f
         val identity: Boolean get() =
@@ -114,9 +120,6 @@ object PageFxMath {
     }
 
     val Identity = PageTransform()
-
-    /** How far a parked stack neighbour stays inside the clip, so its layer is already drawn. */
-    const val STACK_PEEK_PX = 2f
 
     /**
      * Continuous Accordion fold. At |offset| >= 1 the page has zero width and remains on
@@ -132,40 +135,38 @@ object PageFxMath {
     fun accordionTransform(o: Float, vertical: Boolean = false): PageTransform {
         val fraction = accordionProgress(o)
         if (fraction == 0f) return Identity
+        val moving = fraction < 1f
         return if (vertical) {
             PageTransform(
                 scaleY = 1f - fraction,
                 originX = 0.5f,
                 originY = if (o < 0f) 1f else 0f,
+                flatten = moving,
             )
         } else {
             PageTransform(
                 scaleX = 1f - fraction,
                 originX = if (o < 0f) 1f else 0f,
                 originY = 0.5f,
+                flatten = moving,
             )
         }
     }
 
     /**
-     * The neighbour of a card stack used to be alpha 0 once it left the viewport, so HWUI
-     * dropped its texture. The first reverse swipe then rasterized that page from scratch
-     * (icons, labels, wallpaper blend) and stalled for about a second. Parked neighbours
-     * stay opaque and 2 px inside the clip, so the layer already exists.
+     * While the finger moves, the card under the finger stays put and the other slides.
+     * Once the page is off-screen it is fully hidden: a parked neighbour that stayed
+     * opaque was pulled back onto the current page and the screens stacked after the swipe.
      */
     fun stackTransform(o: Float, extent: Float, vertical: Boolean): PageTransform {
         if (isSettled(o)) return Identity
+        if (isOffscreen(o)) return hidden(o, extent, vertical)
         if (o > 0f) {
             val c = o.coerceAtMost(1f)
             val s = 1f - 0.14f * c
-            val parked = o >= 1f - SETTLE_EPS
-            val shift = -o * extent + if (parked) STACK_PEEK_PX else 0f
-            val alpha = if (parked) 1f else 1f - 0.35f * c
-            return if (vertical) PageTransform(translationY = shift, scaleX = s, scaleY = s, alpha = alpha)
-            else PageTransform(translationX = shift, scaleX = s, scaleY = s, alpha = alpha)
-        }
-        if (o <= -(1f - SETTLE_EPS)) {
-            return if (vertical) PageTransform(translationY = STACK_PEEK_PX) else PageTransform(translationX = STACK_PEEK_PX)
+            val shift = -o * extent
+            return if (vertical) PageTransform(translationY = shift, scaleX = s, scaleY = s, alpha = 1f - 0.35f * c)
+            else PageTransform(translationX = shift, scaleX = s, scaleY = s, alpha = 1f - 0.35f * c)
         }
         return Identity
     }
@@ -196,6 +197,7 @@ object PageFxMath {
                 originX = if (o < 0f) 1f else 0f,
                 originY = 0.5f,
                 rotationY = 90f * o.coerceIn(-1f, 1f),
+                flatten = true,
             )
             PageEffect.FLIP -> PageTransform(
                 translationX = -o * w,
@@ -225,6 +227,7 @@ object PageFxMath {
                 originX = if (o < 0f) 1f else 0f,
                 originY = 0.5f,
                 rotationY = -90f * o.coerceIn(-1f, 1f),
+                flatten = true,
             )
             PageEffect.CAROUSEL -> {
                 val c = a.coerceAtMost(1f)
@@ -344,11 +347,13 @@ object PageFxMath {
                 originX = 0.5f,
                 originY = if (o < 0f) 1f else 0f,
                 rotationX = -90f * o.coerceIn(-1f, 1f),
+                flatten = true,
             )
             PageEffect.CUBE_IN -> PageTransform(
                 originX = 0.5f,
                 originY = if (o < 0f) 1f else 0f,
                 rotationX = 90f * o.coerceIn(-1f, 1f),
+                flatten = true,
             )
             PageEffect.FLIP -> PageTransform(
                 translationY = -o * h,
