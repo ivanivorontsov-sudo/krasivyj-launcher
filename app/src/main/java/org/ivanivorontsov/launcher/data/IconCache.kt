@@ -110,7 +110,20 @@ class IconCache(private val context: Context) {
 
     /** Warm the cache in the background so the drawer never waits for icons (placed apps first). */
     fun prefetch(apps: List<AppInfo>, shape: IconShape, px: Int) {
-        scope.launch { for (a in apps) obtain(Req(a, shape, px)) }
+        scope.launch {
+            for (a in apps) obtain(Req(a, shape, px))
+            // A rotation or a switch between 4 and 5 columns changes [px]. Drop the other
+            // sizes once the new ones are in, or both stay in the GPU cache and the next swipe stalls.
+            retainSize(shape, px)
+        }
+    }
+
+    private fun retainSize(shape: IconShape, px: Int) {
+        val keep = "|${shape.name}|$px|"
+        val shapeKey = "|${shape.name}|"
+        for (key in cache.snapshot().keys) {
+            if (key.contains(shapeKey) && !key.contains(keep)) cache.remove(key)
+        }
     }
 
     private fun density(): Int = context.resources.displayMetrics.densityDpi.coerceAtLeast(320).let { if (it < 480) 480 else it }

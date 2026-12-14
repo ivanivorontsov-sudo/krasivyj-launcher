@@ -57,13 +57,14 @@ android {
         // Google Play: same package, without Play-restricted parts (see src/play/AndroidManifest.xml).
         create("play") { dimension = "dist"; buildConfigField("boolean", "PLAY", "true"); buildConfigField("boolean", "HAS_MUDROST", "true"); buildConfigField("boolean", "HAS_MODULES", "true"); buildConfigField("boolean", "HAS_BOOK", "true") }
         // Sideload, installs next to the main app: all modules except «Мудрость», reader without the bundled book.
+        // Separate package so it installs beside Full. Theme sync copies settings across.
         create("nowisdom") {
-            dimension = "dist"; versionNameSuffix = "-nowisdom"
+            dimension = "dist"; applicationIdSuffix = ".nowisdom"; versionNameSuffix = "-nowisdom"
             buildConfigField("boolean", "PLAY", "false"); buildConfigField("boolean", "HAS_MUDROST", "false"); buildConfigField("boolean", "HAS_MODULES", "true"); buildConfigField("boolean", "HAS_BOOK", "false")
         }
         // Sideload «Лёгкий»: only the launcher itself, no built-in modules, no «Мудрость», no book.
         create("light") {
-            dimension = "dist"; versionNameSuffix = "-light"
+            dimension = "dist"; applicationIdSuffix = ".light"; versionNameSuffix = "-light"
             buildConfigField("boolean", "PLAY", "false"); buildConfigField("boolean", "HAS_MUDROST", "false"); buildConfigField("boolean", "HAS_MODULES", "false"); buildConfigField("boolean", "HAS_BOOK", "false")
         }
     }

@@ -32,6 +32,15 @@ object PageFxMath {
     /** True when the page is the settled current page (offset 0, or a leftover fraction). */
     fun isSettled(o: Float): Boolean = abs(o) <= SETTLE_EPS
 
+    /**
+     * Whether this page is the front one. The value only changes at the halfway point,
+     * so a pager can use it as z-order without placing the whole page on every frame.
+     * Continuous z such as −|offset| has the same order but invalidates layout at 144 Hz,
+     * which is what made «Куб внутри» hitch — worse with a full-screen wallpaper and with
+     * the larger bitmaps of a 4-column grid.
+     */
+    fun drawsInFront(o: Float): Boolean = !isOffscreen(o) && abs(o) <= 0.5f
+
     /** Continuous Accordion progress: it reaches 1 at the viewport edge and stays there beyond it. */
     fun accordionProgress(o: Float): Float =
         if (isSettled(o)) 0f else abs(o).coerceAtMost(1f)
@@ -106,31 +115,59 @@ object PageFxMath {
 
     val Identity = PageTransform()
 
+    /** How far a parked stack neighbour stays inside the clip, so its layer is already drawn. */
+    const val STACK_PEEK_PX = 2f
+
     /**
      * Continuous Accordion fold. At |offset| >= 1 the page has zero width and remains on
      * its hinge; it is not switched to a second hidden/translated state. ModulateAlpha is
      * deliberate even at rest so the compositing strategy never changes at either boundary.
      */
+    /**
+     * Scale-only fold. Alpha stays 1 and compositing stays Auto: a fading accordion used
+     * ModulateAlpha, which allocates a full-screen buffer and blends it with the wallpaper
+     * on every frame. That buffer is what lagged, especially on generated wallpapers and
+     * on 4-column grids (larger icons than 5 columns).
+     */
     fun accordionTransform(o: Float, vertical: Boolean = false): PageTransform {
         val fraction = accordionProgress(o)
-        if (fraction == 0f) return PageTransform(modulateAlpha = true)
+        if (fraction == 0f) return Identity
         return if (vertical) {
             PageTransform(
-                alpha = 1f - 0.3f * fraction,
                 scaleY = 1f - fraction,
                 originX = 0.5f,
                 originY = if (o < 0f) 1f else 0f,
-                modulateAlpha = true,
             )
         } else {
             PageTransform(
-                alpha = 1f - 0.3f * fraction,
                 scaleX = 1f - fraction,
                 originX = if (o < 0f) 1f else 0f,
                 originY = 0.5f,
-                modulateAlpha = true,
             )
         }
+    }
+
+    /**
+     * The neighbour of a card stack used to be alpha 0 once it left the viewport, so HWUI
+     * dropped its texture. The first reverse swipe then rasterized that page from scratch
+     * (icons, labels, wallpaper blend) and stalled for about a second. Parked neighbours
+     * stay opaque and 2 px inside the clip, so the layer already exists.
+     */
+    fun stackTransform(o: Float, extent: Float, vertical: Boolean): PageTransform {
+        if (isSettled(o)) return Identity
+        if (o > 0f) {
+            val c = o.coerceAtMost(1f)
+            val s = 1f - 0.14f * c
+            val parked = o >= 1f - SETTLE_EPS
+            val shift = -o * extent + if (parked) STACK_PEEK_PX else 0f
+            val alpha = if (parked) 1f else 1f - 0.35f * c
+            return if (vertical) PageTransform(translationY = shift, scaleX = s, scaleY = s, alpha = alpha)
+            else PageTransform(translationX = shift, scaleX = s, scaleY = s, alpha = alpha)
+        }
+        if (o <= -(1f - SETTLE_EPS)) {
+            return if (vertical) PageTransform(translationY = STACK_PEEK_PX) else PageTransform(translationX = STACK_PEEK_PX)
+        }
+        return Identity
     }
 
     fun hidden(o: Float, pageWidth: Float, vertical: Boolean = false): PageTransform {
@@ -147,6 +184,7 @@ object PageFxMath {
     fun pageTransform(effect: PageEffect, o: Float, pageWidth: Float, pageHeight: Float = pageWidth, vertical: Boolean = false): PageTransform {
         val extent = if (vertical) pageHeight else pageWidth
         if (effect == PageEffect.ACCORDION) return accordionTransform(o, vertical)
+        if (effect == PageEffect.STACK) return stackTransform(o, extent, vertical)
         if (effect == PageEffect.NONE) return if (isOffscreen(o)) hidden(o, extent, vertical) else Identity
         if (isOffscreen(o)) return hidden(o, extent, vertical)
         if (isSettled(o)) return Identity
@@ -187,7 +225,6 @@ object PageFxMath {
                 originX = if (o < 0f) 1f else 0f,
                 originY = 0.5f,
                 rotationY = -90f * o.coerceIn(-1f, 1f),
-                alpha = 1f - 0.25f * a.coerceAtMost(1f),
             )
             PageEffect.CAROUSEL -> {
                 val c = a.coerceAtMost(1f)
@@ -312,7 +349,6 @@ object PageFxMath {
                 originX = 0.5f,
                 originY = if (o < 0f) 1f else 0f,
                 rotationX = 90f * o.coerceIn(-1f, 1f),
-                alpha = 1f - 0.25f * a.coerceAtMost(1f),
             )
             PageEffect.FLIP -> PageTransform(
                 translationY = -o * h,

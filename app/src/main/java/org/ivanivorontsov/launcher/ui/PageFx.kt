@@ -2,13 +2,15 @@ package org.ivanivorontsov.launcher.ui
 
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.zIndex
 import org.ivanivorontsov.launcher.core.AnimGuard
 import org.ivanivorontsov.launcher.core.PageEffect
@@ -84,10 +86,15 @@ private fun Modifier.zIndexFor(pager: PagerState, page: Int, effect: PageEffect)
     if (effect == PageEffect.ACCORDION || effect == PageEffect.STACK || effect == PageEffect.DEPTH) {
         return this.zIndex(PageFxMath.stablePageZIndex(page))
     }
-    return this.then(Modifier.layout { m, c ->
-        val p = m.measure(c)
-        layout(p.width, p.height) { p.place(0, 0, zIndex = PageFxMath.zIndex(effect, page - pager.position())) }
-    })
+    // Cube and the other page effects only swap order at the halfway point. Reading the
+    // continuous offset inside layout {} placed every icon on every frame — the hitch in
+    // «Куб внутри», louder with a generated wallpaper and with 4-column (larger) icons.
+    return composed {
+        val front by remember(effect, page) {
+            derivedStateOf { PageFxMath.drawsInFront(page - pager.position()) }
+        }
+        this.zIndex(if (front) 1f else 0f)
+    }
 }
 
 /** Identity + a far camera, so a settled page never keeps a leftover rotation or scale. */
@@ -124,17 +131,11 @@ private fun GraphicsLayerScope.applyTransform(t: PageFxMath.PageTransform) {
 /** Allocation-free hot path for the full-screen accordion page effect. */
 private fun GraphicsLayerScope.applyAccordionLayer(offset: Float, vertical: Boolean) {
     resetLayer()
-
-    // Keep the compositing strategy constant through motion, the viewport boundary and rest.
-    // Previously the offscreen/settled early returns left Auto active; with alpha < 1 that
-    // makes Compose allocate an offscreen buffer exactly when the outgoing page disappears.
-    compositingStrategy = CompositingStrategy.ModulateAlpha
-
+    // Auto for the whole gesture: ModulateAlpha kept a full-screen offscreen buffer just to fade
+    // the page, and blending that buffer with a generated wallpaper was the accordion hitch.
+    compositingStrategy = CompositingStrategy.Auto
     val fraction = PageFxMath.accordionProgress(offset)
     if (fraction == 0f) return
-
-    // Collapse to a zero-width hinge. Do not replace the continuous fold with a separate
-    // alpha=0 + full-page translation when |offset| reaches 1: that creates a RenderNode jump.
     if (vertical) {
         transformOrigin = TransformOrigin(0.5f, if (offset < 0f) 1f else 0f)
         scaleY = 1f - fraction
@@ -142,7 +143,6 @@ private fun GraphicsLayerScope.applyAccordionLayer(offset: Float, vertical: Bool
         transformOrigin = TransformOrigin(if (offset < 0f) 1f else 0f, 0.5f)
         scaleX = 1f - fraction
     }
-    alpha = 1f - 0.3f * fraction
 }
 internal fun GraphicsLayerScope.pageLayer(effect: PageEffect, o: Float) {
     applyTransform(PageFxMath.pageTransform(effect, o, size.width))
