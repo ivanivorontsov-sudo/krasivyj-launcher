@@ -53,10 +53,10 @@ class PageFxMathTest {
                 for (edge in listOf(atP1, atM1)) {
                     assertEquals("Accordion edge must collapse to zero width", 0f, edge.scaleX, 0f)
                     assertEquals("Accordion edge must remain on its hinge", 0f, edge.translationX, 0f)
-                    assertEquals("Accordion edge alpha remains continuous", 0.7f, edge.alpha, 1e-6f)
-                    assertTrue("Accordion keeps ModulateAlpha at edge", edge.modulateAlpha)
+                    assertEquals("Accordion stays opaque so it does not allocate a fade buffer", 1f, edge.alpha, 0f)
+                    assertFalse(edge.modulateAlpha)
                 }
-                assertTrue("Accordion keeps ModulateAlpha at rest", at0.modulateAlpha)
+                assertFalse(at0.modulateAlpha)
                 assertTrue("Accordion stays visible as a zero-width hinge", atP1.visible && atM1.visible)
                 val beforeEdge = PageFxMath.pageTransform(effect, 1f - PageFxMath.SETTLE_EPS / 2f, w)
                 assertTrue("Accordion approaches the edge continuously", beforeEdge.scaleX in 0f..1f)
@@ -86,9 +86,13 @@ class PageFxMathTest {
         assertTrue("under-card stays centred, tx=${mid.translationX}", kotlin.math.abs(mid.translationX + 0.5f * w) < 0.5f)
         val top = PageFxMath.pageTransform(PageEffect.STACK, -0.5f, w)
         assertTrue(top.visible && top.identity)
-        assertFalse(PageFxMath.pageTransform(PageEffect.STACK, 1f, w).visible)
-        assertFalse(PageFxMath.pageTransform(PageEffect.STACK, -1f, w).visible)
-        assertFalse(PageFxMath.pageTransform(PageEffect.STACK, 2f, w).visible)
+        val parked = PageFxMath.pageTransform(PageEffect.STACK, 1f, w)
+        val incoming = PageFxMath.pageTransform(PageEffect.STACK, -1f, w)
+        assertFalse("a finished swipe must not leave the neighbour on screen", parked.visible)
+        assertFalse(incoming.visible)
+        assertEquals(0f, parked.alpha, 0f)
+        assertTrue(parked.translationX >= w)
+        assertTrue(incoming.translationX <= -w)
     }
 
     @Test fun verticalSettledOffsetsShowExactlyOneIdentityPage() {
@@ -103,8 +107,8 @@ class PageFxMathTest {
                 for (edge in listOf(atP1, atM1)) {
                     assertEquals("Accordion vertical edge collapses to zero height", 0f, edge.scaleY, 0f)
                     assertEquals("Accordion vertical edge stays on hinge", 0f, edge.translationY, 0f)
-                    assertEquals(0.7f, edge.alpha, 1e-6f)
-                    assertTrue(edge.modulateAlpha)
+                    assertEquals(1f, edge.alpha, 0f)
+                    assertFalse(edge.modulateAlpha)
                 }
             } else {
                 assertFalse("$effect vertical +1 visible $atP1", atP1.visible)
@@ -164,14 +168,13 @@ class PageFxMathTest {
         assertEquals(0f, afterRight.scaleX, 0f)
         assertEquals(beforeRight.scaleX, beforeLeft.scaleX, 0f)
         assertEquals(afterRight.scaleX, afterLeft.scaleX, 0f)
-        assertEquals(0.7f, afterRight.alpha, 1e-6f)
+        assertEquals(1f, afterRight.alpha, 0f)
         assertEquals(afterRight.alpha, afterLeft.alpha, 0f)
         assertEquals(0f, afterRight.translationX, 0f)
         assertEquals(0f, afterLeft.translationX, 0f)
         assertEquals(0f, beforeRight.originX, 0f)
         assertEquals(1f, beforeLeft.originX, 0f)
-        assertTrue(beforeRight.modulateAlpha && afterRight.modulateAlpha)
-        assertTrue(beforeLeft.modulateAlpha && afterLeft.modulateAlpha)
+        assertFalse(beforeRight.modulateAlpha || afterRight.modulateAlpha || beforeLeft.modulateAlpha || afterLeft.modulateAlpha)
     }
 
     @Test fun accordionVerticalBoundaryAlsoKeepsAContinuousHinge() {
@@ -181,11 +184,50 @@ class PageFxMathTest {
 
         assertEquals(0.002f, before.scaleY, 1e-6f)
         assertEquals(0f, after.scaleY, 0f)
-        assertEquals(0.7f, after.alpha, 1e-6f)
+        assertEquals(1f, after.alpha, 0f)
         assertEquals(0f, after.translationY, 0f)
         assertEquals(0f, after.originY, 0f)
         assertEquals(1f, reverse.originY, 0f)
-        assertTrue(before.modulateAlpha && after.modulateAlpha && reverse.modulateAlpha)
+        assertFalse(before.modulateAlpha || after.modulateAlpha || reverse.modulateAlpha)
+    }
+
+    @Test fun cubeInsideDoesNotFadeOverTheWallpaper() {
+        val side = PageFxMath.pageTransform(PageEffect.CUBE_IN, 0.4f, 1000f)
+        val back = PageFxMath.pageTransform(PageEffect.CUBE_IN, -0.4f, 800f, 400f, vertical = true)
+        assertEquals(1f, side.alpha, 0f)
+        assertEquals(1f, back.alpha, 0f)
+        assertFalse(side.modulateAlpha || back.modulateAlpha)
+    }
+
+    @Test fun frontOrderChangesOnlyAtTheHalfwayPoint() {
+        assertTrue(PageFxMath.drawsInFront(0.2f))
+        assertTrue(PageFxMath.drawsInFront(-0.5f))
+        assertFalse(PageFxMath.drawsInFront(0.51f))
+        assertFalse(PageFxMath.drawsInFront(1f))
+        assertEquals(PageFxMath.drawsInFront(0.1f), PageFxMath.drawsInFront(0.49f))
+    }
+
+    @Test fun reverseStackNeighborIsAlreadyDrawn() {
+        val prev = PageFxMath.pageTransform(PageEffect.STACK, -1f, 1080f)
+        assertFalse(prev.visible)
+        assertEquals(0f, prev.alpha, 0f)
+        assertTrue(prev.translationX <= -1080f)
+        val mid = PageFxMath.pageTransform(PageEffect.STACK, -0.5f, 1080f)
+        assertTrue(mid.identity)
+    }
+
+    @Test fun cubeFlattensIconsOnlyWhileThePageIsTurning() {
+        val moving = PageFxMath.pageTransform(PageEffect.CUBE_IN, 0.4f, 1080f)
+        val rest = PageFxMath.pageTransform(PageEffect.CUBE_IN, 0f, 1080f)
+        val gone = PageFxMath.pageTransform(PageEffect.CUBE_IN, 1f, 1080f)
+        assertTrue(moving.flatten)
+        assertFalse(rest.flatten)
+        assertFalse(gone.flatten)
+        val fold = PageFxMath.pageTransform(PageEffect.ACCORDION, 0.4f, 1080f)
+        val foldedAway = PageFxMath.pageTransform(PageEffect.ACCORDION, 1f, 1080f)
+        assertTrue(fold.flatten)
+        assertEquals(0f, foldedAway.scaleX, 0f)
+        assertFalse(foldedAway.flatten)
     }
 
 }

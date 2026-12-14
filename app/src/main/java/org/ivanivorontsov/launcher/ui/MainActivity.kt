@@ -168,6 +168,7 @@ class MainActivity : ComponentActivity(), LauncherActions, WidgetBinder {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        org.ivanivorontsov.launcher.data.OrientationLock.apply(this)
         enableEdgeToEdge(SystemBarStyle.auto(AColor.TRANSPARENT, AColor.TRANSPARENT), SystemBarStyle.auto(AColor.TRANSPARENT, AColor.TRANSPARENT))
         super.onCreate(savedInstanceState)
         savedInstanceState?.let { b ->
@@ -186,14 +187,6 @@ class MainActivity : ComponentActivity(), LauncherActions, WidgetBinder {
         }
         AnimGuardHost.attach(this, app.store)
         handleGestureContract(intent)
-        // 1.3.6: «Автоповорот лаунчера» — applied immediately whenever the setting changes.
-        lifecycleScope.launch {
-            app.store.config.collect { c ->
-                val want = if (c.autoRotate) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                    else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                if (requestedOrientation != want) requestedOrientation = want
-            }
-        }
         androidx.core.content.ContextCompat.registerReceiver(this, screenReceiver, android.content.IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_USER_PRESENT)
         }, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -344,8 +337,10 @@ class MainActivity : ComponentActivity(), LauncherActions, WidgetBinder {
         // the home grid must stay composed, and `enter` / hasAnimatedIn are not reset here.
         // While the system close animation is running, leave tiles paused.
         if (!comingHome && !app.store.config.value.diagNoLive) ui.resumed = true
+        if (!comingHome) org.ivanivorontsov.launcher.data.FlavorSyncClient.pull(this)
         val anim = Device.animationsEnabled()
         if (ui.animations != anim) ui.animations = anim
+        restoreTiles()
         if (comingHome) {
             if (window.decorView.hasWindowFocus()) visible?.complete(Unit)
             // onEnterAnimationComplete starts the in-window flight. If ColorOS never
@@ -359,7 +354,7 @@ class MainActivity : ComponentActivity(), LauncherActions, WidgetBinder {
                 window.decorView.postDelayed({ beginReturnFlight() }, 50)
                 window.decorView.postDelayed({ beginReturnFlight() }, 180)
             }
-        } else ui.scope.launch { if (ui.turnstile.value != 0f) ui.turnstile.snapTo(0f) }
+        }
         ui.launchedApp = false
         // 1.3.6: live tiles / widgets refresh only after the flight has landed (at 450 ms it fired mid-flight
         // and recomposed the whole grid → the visible hitch).
@@ -668,8 +663,22 @@ class MainActivity : ComponentActivity(), LauncherActions, WidgetBinder {
             } catch (e: Exception) { Toast.makeText(this, "Не удалось открыть «${app.label}»", Toast.LENGTH_SHORT).show() }
         }
         if (spec.layout == HomeLayout.TILES && Device.animationsEnabled() && ui.drawer.progress == 0f) {
-            ui.scope.launch { ui.turnstile.animateTo(1f, tween(200, easing = MotionSpecs.turnstileEase)); doLaunch() }
+            ui.scope.launch {
+                ui.turnstile.animateTo(1f, tween(200, easing = MotionSpecs.turnstileEase))
+                doLaunch()
+                // The swing-out used to stay at 1 when the launch failed, so the tiles never came back.
+                if (!ui.launchedApp) ui.turnstile.animateTo(0f, tween(200, easing = MotionSpecs.turnstileEase))
+            }
         } else doLaunch()
+    }
+
+    /** Tiles swing away on launch. Coming home used to skip the return, so they stayed off-screen. */
+    private fun restoreTiles() {
+        if (ui.turnstile.value == 0f) return
+        ui.scope.launch {
+            if (ui.animations) ui.turnstile.animateTo(0f, tween(240, easing = MotionSpecs.turnstileEase))
+            else ui.turnstile.snapTo(0f)
+        }
     }
 
     override fun launchShortcut(app: AppInfo, info: ShortcutInfo, bounds: Rect?) {

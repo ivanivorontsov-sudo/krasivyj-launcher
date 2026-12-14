@@ -1,9 +1,16 @@
 package org.ivanivorontsov.launcher
 
+import android.app.Activity
 import android.app.Application
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import org.ivanivorontsov.launcher.data.AppRepository
+import org.ivanivorontsov.launcher.data.FlavorSyncClient
 import org.ivanivorontsov.launcher.data.IconCache
 import org.ivanivorontsov.launcher.data.LiveSources
+import org.ivanivorontsov.launcher.data.OrientationLock
 import org.ivanivorontsov.launcher.data.Store
 
 class LauncherApp : Application() {
@@ -11,15 +18,20 @@ class LauncherApp : Application() {
     lateinit var apps: AppRepository; private set
     lateinit var icons: IconCache; private set
     lateinit var live: LiveSources; private set
+    @Volatile var storeReady: Boolean = false
+        private set
 
     override fun onCreate() {
         super.onCreate()
         instance = this
         store = Store(this)
+        storeReady = true
         icons = IconCache(this)
         apps = AppRepository(this, store)
         live = LiveSources(this)
         apps.onPackageGone = { icons.forgetPackage(it) }
+        registerActivityLifecycleCallbacks(OrientationCallbacks())
+        FlavorSyncClient.pull(this)
         org.ivanivorontsov.launcher.stop.StopGuard.init(this)
         org.ivanivorontsov.launcher.data.UpdateWarmUp.schedule(this)
         org.ivanivorontsov.launcher.ui.DigitOverlay.attach(this, store)
@@ -40,6 +52,23 @@ class LauncherApp : Application() {
         // then made the very next return reload icons mid-animation (the "heavy app" freeze). Only trim when
         // the launcher itself is running critically low; never on UI_HIDDEN / BACKGROUND / MODERATE / COMPLETE.
         if (level == TRIM_MEMORY_RUNNING_CRITICAL) icons.trim()
+    }
+
+    private inner class OrientationCallbacks : ActivityLifecycleCallbacks {
+        override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) {
+            if (OrientationLock.applies(activity)) OrientationLock.apply(activity)
+        }
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+            if (!OrientationLock.applies(activity)) return
+            val host = activity as? ComponentActivity ?: return
+            host.lifecycleScope.launch { store.config.collect { OrientationLock.apply(activity) } }
+        }
+        override fun onActivityStarted(activity: Activity) {}
+        override fun onActivityResumed(activity: Activity) {}
+        override fun onActivityPaused(activity: Activity) {}
+        override fun onActivityStopped(activity: Activity) {}
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+        override fun onActivityDestroyed(activity: Activity) {}
     }
 
     companion object {

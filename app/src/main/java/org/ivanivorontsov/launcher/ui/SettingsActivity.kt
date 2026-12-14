@@ -118,6 +118,7 @@ class SettingsActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        org.ivanivorontsov.launcher.data.OrientationLock.apply(this)
         enableEdgeToEdge(SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT))
         super.onCreate(savedInstanceState)
         // 1.3: Back out of settings uses the chosen «Назад» style (gesture and button alike).
@@ -341,7 +342,10 @@ private fun ThemesScreen(openEditor: () -> Unit) {
     val all = remember(custom) { (listOfNotNull(custom) + Presets.all) }
     val themesList = rememberAnchoredListState(SettingsIndex.Screens.THEMES)
     LazyColumn(Modifier.fillMaxSize(), state = themesList, contentPadding = PaddingValues(16.dp, 4.dp, 16.dp, 40.dp)) {
-        item(key = "themes") { SettingsAnchor("themes") { Text("Готовые темы", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(bottom = 8.dp)) } }
+        item(key = "themes") { SettingsAnchor("themes") {
+            Text("Готовые темы", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(bottom = 8.dp))
+            Info("СуперСмарт, «Лёгкий» и «без Мудрости» делят оформление: тема, обои и раскладка переносятся сами, когда открываете другую сборку.")
+        } }
         items(all.chunked(2)) { pair ->
             Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 pair.forEach { t -> ThemePreview(t, t.id == spec.id, Modifier.weight(1f)) { store.setTheme(t) } }

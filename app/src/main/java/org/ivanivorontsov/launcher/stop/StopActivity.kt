@@ -151,6 +151,10 @@ private fun StopRoot(close: () -> Unit) {
     var editingUnlocked by remember { mutableStateOf(!store.hasPassword || StopActivity.editingUnlocked) }
     var showPasswordPrompt by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf(Page.MAIN) }
+    var pendingLoosen by remember { mutableStateOf<PendingWeakening?>(null) }
+    fun gate(loose: Boolean, title: String, action: () -> Unit) {
+        if (!loose || editingUnlocked) action() else pendingLoosen = PendingWeakening(title, action)
+    }
     val resumeTick = StopActivity.tick
     LaunchedEffect(resumeTick) {
         editingUnlocked = !store.hasPassword || StopActivity.editingUnlocked
@@ -182,35 +186,29 @@ private fun StopRoot(close: () -> Unit) {
             }.padding(horizontal = 14.dp))
             SettingsAnchor("stop", modifier = Modifier.weight(1f)) { Text(page.title, style = MaterialTheme.typography.headlineSmall, maxLines = 2, modifier = Modifier.fillMaxWidth()) }
             if (!editingUnlocked && store.hasPassword) {
-                Button(onClick = { showPasswordPrompt = true }) { Text("Снять блокировку") }
+                Button(onClick = { showPasswordPrompt = true }) { Text("Пароль для ослабления") }
             } else if (editingUnlocked && store.hasPassword) {
-                Text("Разблокировано ✓", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Text("Ослабление открыто ✓", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (!editingUnlocked && page == Page.HISTORY) {
-                HistoryPage()
-            } else if (!editingUnlocked) {
-                // Stats and history are readable without the password. Toggles, app lists
-                // and other edits stay off this screen until the one-time password entry.
-                ReadOnlyStats(onHistory = { page = Page.HISTORY }, onUnlock = { showPasswordPrompt = true })
-            } else {
-                when (page) {
-                    Page.MAIN -> MainPage { page = it }
-                    Page.BLOCKED -> AppChecklist(
-                        info = "Отмеченные приложения исчезают с главного экрана, из меню, поиска, папок и дока. Если открыть их иначе (уведомление, «Недавние», другое приложение), СуперСмарт сразу вернёт на главный экран.",
-                        selected = { StopGuard.store.blocked }, protectedPkgs = StopGuard.protectedPackages(),
-                    ) { pkg, on -> StopGuard.update { blocked = if (on) blocked + pkg else blocked - pkg } }
-                    Page.ALLOWED -> AppChecklist(
-                        info = "Во время паузы (лимит исчерпан или по расписанию) остаются только эти приложения, телефон и SMS. Темы и оформление не меняются.",
-                        selected = { StopGuard.store.settings.whitelist }, protectedPkgs = emptySet(),
-                    ) { pkg, on ->
-                        val old = StopGuard.store.settings
-                        val next = old.copy(whitelist = if (on) old.whitelist + pkg else old.whitelist - pkg)
-                        StopGuard.update { settings = next }
-                    }
-                    Page.HISTORY -> HistoryPage()
+            when (page) {
+                Page.MAIN -> MainPage(::gate) { page = it }
+                Page.BLOCKED -> AppChecklist(
+                    info = "Отмеченные приложения исчезают с главного экрана, из меню, поиска, папок и дока. Если открыть их иначе (уведомление, «Недавние», другое приложение), СуперСмарт сразу вернёт на главный экран. Снять запрет можно только с паролем.",
+                    selected = { StopGuard.store.blocked }, protectedPkgs = StopGuard.protectedPackages(),
+                ) { pkg, on ->
+                    gate(!on, "Разрешить «$pkg»?") { StopGuard.update { blocked = if (on) blocked + pkg else blocked - pkg } }
                 }
+                Page.ALLOWED -> AppChecklist(
+                    info = "Во время паузы (лимит исчерпан или по расписанию) остаются только эти приложения, телефон и SMS. Добавить приложение в этот список можно только с паролем.",
+                    selected = { StopGuard.store.settings.whitelist }, protectedPkgs = emptySet(),
+                ) { pkg, on ->
+                    val old = StopGuard.store.settings
+                    val next = old.copy(whitelist = if (on) old.whitelist + pkg else old.whitelist - pkg)
+                    gate(on, "Разрешить «$pkg» во время паузы?") { StopGuard.update { settings = next } }
+                }
+                Page.HISTORY -> HistoryPage()
             }
         }
     }
@@ -220,10 +218,20 @@ private fun StopRoot(close: () -> Unit) {
         onUnlocked = {
             StopActivity.editingUnlocked = true
             editingUnlocked = true
-            store.log(HistoryEntry.SETTINGS, "Блокировка редактирования снята на время сеанса")
+            store.log(HistoryEntry.SETTINGS, "Ослабление защиты открыто на время сеанса")
             showPasswordPrompt = false
+            pendingLoosen?.let { pending -> pendingLoosen = null; pending.action() }
         }
     )
+    pendingLoosen?.let { pending ->
+        WeakeningDialog(pending.title, store, onCancel = { pendingLoosen = null }) {
+            StopActivity.editingUnlocked = true
+            editingUnlocked = true
+            pendingLoosen = null
+            store.log(HistoryEntry.SETTINGS, "Ослабление подтверждено: ${pending.title}")
+            pending.action()
+        }
+    }
     if (showUsageAccessPrompt) {
         AlertDialog(
             onDismissRequest = {
@@ -333,7 +341,7 @@ private fun SwitchRow(title: String, checked: Boolean, onChange: (Boolean) -> Un
 private fun hm(min: Int) = "%02d:%02d".format(min / 60, min % 60)
 
 @Composable
-private fun MainPage(go: (Page) -> Unit) {
+private fun MainPage(gate: (Boolean, String, () -> Unit) -> Unit, go: (Page) -> Unit) {
     val ctx = LocalContext.current as ComponentActivity
     val store = StopGuard.store
     val view by StopGuard.view.collectAsStateCompat()
@@ -348,8 +356,9 @@ private fun MainPage(go: (Page) -> Unit) {
     var recoveryCode by remember { mutableStateOf<String?>(null) }
     var setPw by remember { mutableStateOf(false) }
     fun upd(f: StopStore.() -> Unit) { StopGuard.update(f); ver++ }
-    fun requestWeakening(title: String, action: () -> Unit) { action() }
-    fun changeSettings(next: Settings, title: String) { upd { settings = next } }
+    fun changeSettings(next: Settings, title: String) {
+        gate(SettingsPolicy.isLoosening(store.settings, next), title) { upd { settings = next } }
+    }
     var pendingDnsFamily by remember { mutableStateOf(false) }
     var pgVer by remember { mutableIntStateOf(0) }
     val pg = remember(pgVer, tick) { ParentShield.settings }
@@ -395,7 +404,11 @@ private fun MainPage(go: (Page) -> Unit) {
         val r = runCatching {
             val text = ctx.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
             val parsed = Backup.parse(text, store.settings)
-            parsed.settings?.let { ns -> upd { settings = ns } }
+            parsed.settings?.let { ns ->
+                val loose = SettingsPolicy.isLoosening(store.settings, ns)
+                gate(loose, "Импорт ослабляет защиту") { upd { settings = ns } }
+                if (loose) return@rememberLauncherForActivityResult
+            }
             store.mergeHistory(parsed.history)
             store.log(HistoryEntry.IMPORT, "Настройки перенесены из «Стоп-экран»")
             "Перенесено: лимит ${parsed.settings?.limitMinutes ?: "—"} мин, расписание ${parsed.settings?.let { hm(it.scheduleStartMin) + "–" + hm(it.scheduleEndMin) } ?: "—"}, разрешённых приложений ${parsed.settings?.whitelist?.size ?: 0}"
@@ -407,8 +420,9 @@ private fun MainPage(go: (Page) -> Unit) {
         item { Section("Режим") {
             SwitchRow("Стоп-экран включён", view.enabled) { v ->
                 val apply = { upd { enabled = v; log(HistoryEntry.SETTINGS, if (v) "Режим включён" else "Режим выключен") } }
-                if (v) apply() else requestWeakening("Выключить «Стоп-экран»?", apply)
+                gate(!v, "Выключить «Стоп-экран»?", apply)
             }
+            Info("Включить защиту и сделать её строже можно без пароля. Ослабить — только с паролем.")
             Info(when {
                 !view.enabled -> "Выключен: все приложения на месте."
                 view.paused -> "Пауза" + (if (view.pauseUntil > 0) " до " + SimpleDateFormat("HH:mm", Locale("ru")).format(Date(view.pauseUntil)) else "") + ". На экране только разрешённые приложения, телефон и SMS."
@@ -420,9 +434,9 @@ private fun MainPage(go: (Page) -> Unit) {
         if (view.paused) item { Section("Выйти из паузы") {
             Info("После подтверждения доступ вернётся на выбранное время. Каждый выход записывается в историю.")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(15, 30, 60).forEach { m -> OutlinedButton(onClick = { StopGuard.grantExit(ExitChoice.Extra(m * 60_000L)); ver++ }) { Text("+$m мин") } }
+                listOf(15, 30, 60).forEach { m -> OutlinedButton(onClick = { gate(true, "Добавить $m мин к паузе?") { StopGuard.grantExit(ExitChoice.Extra(m * 60_000L)); ver++ } }) { Text("+$m мин") } }
             }
-            OutlinedButton(onClick = { StopGuard.grantExit(ExitChoice.RestOfDay); ver++ }) { Text("До конца суток") }
+            OutlinedButton(onClick = { gate(true, "Открыть доступ до конца суток?") { StopGuard.grantExit(ExitChoice.RestOfDay); ver++ } }) { Text("До конца суток") }
         } }
         item { Section("Приложения") {
             Row(Modifier.fillMaxWidth().clickable { go(Page.BLOCKED) }.padding(vertical = 10.dp)) { Text("Запрещённые приложения: ${store.blocked.size}", style = MaterialTheme.typography.bodyLarge) }
@@ -445,11 +459,13 @@ private fun MainPage(go: (Page) -> Unit) {
                 if (!dnsLocked) OutlinedButton(enabled = !dnsEnabled, onClick = { dnsError = false; dnsUpstreamError = false; connectDns(false) }) { Text("AdGuard DNS") }
                 OutlinedButton(enabled = !dnsEnabled, onClick = { dnsError = false; dnsUpstreamError = false; connectDns(true) }) { Text("Family DNS") }
             }
-            if (dnsEnabled && !dnsLocked) OutlinedButton(onClick = { disconnectDns() }) { Text("Выключить DNS") }
+            if (dnsEnabled && !dnsLocked) OutlinedButton(onClick = { gate(true, "Выключить DNS?") { disconnectDns() } }) { Text("Выключить DNS") }
             if (dnsLocked) Info("🔒 Замок DNS включён: доступен только AdGuard Family. Чтобы выключить DNS, сначала выключите замок ниже.")
             Info("Обычный AdGuard: 94.140.14.14 и резервный 94.140.15.15. Family: 94.140.14.15 и резервный 94.140.15.16. Запросы идут по IPv4 UDP/53; приложения со встроенным DoH/DoT могут использовать собственный DNS.")
         } }
-        item { ParentGuardSection(pg, view.enabled, onChange = { next -> ParentShield.update(next); pgVer++ }, ensureFamily = {
+        item { ParentGuardSection(pg, view.enabled, gate = gate, onChange = { next ->
+            gate(pg.isLoosening(next), "Ослабить родительский контроль?") { ParentShield.update(next); pgVer++ }
+        }, ensureFamily = {
             if (!ParentShield.restoreFamilyPrivateDns()) {
                 if (!dnsEnabled || !DnsVpnService.tunnelFamily) connectDns(true)
             }
@@ -529,11 +545,11 @@ private fun MainPage(go: (Page) -> Unit) {
             Info("СуперСмарт должен быть лаунчером по умолчанию: тогда «Домой» всегда ведёт в СуперСмарт и никаких окон блокировки не появляется.")
         } }
         item { Section("Пароль") {
-            Info(if (store.hasPassword) "🔑 Пароль задан: без него нельзя менять настройки и выходить из паузы. Статистика и история открыты без пароля." else "Пароль не задан — раздел открыт всем. Пусть пароль задаст другой человек.")
+            Info(if (store.hasPassword) "🔑 Пароль задан. Включить «Стоп-экран» и сделать правила строже можно сразу. Ослабить, выключить или выйти из паузы — только с паролем." else "Пароля ещё нет. Включить защиту и ужесточить её можно сразу. Ослабить получится только после того, как пароль будет задан.")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { setPw = true }) { Text(if (store.hasPassword) "Сменить пароль" else "Задать пароль") }
+                Button(onClick = { if (store.hasPassword) gate(true, "Сменить пароль?") { setPw = true } else setPw = true }) { Text(if (store.hasPassword) "Сменить пароль" else "Задать пароль") }
                 if (store.hasPassword) OutlinedButton(onClick = {
-                    requestWeakening("Удалить пароль защиты?") { upd { clearPassword(); log(HistoryEntry.SETTINGS, "Пароль удалён") } }
+                    gate(true, "Удалить пароль защиты?") { upd { clearPassword(); log(HistoryEntry.SETTINGS, "Пароль удалён") } }
                 }) { Text("Убрать") }
             }
         } }
@@ -702,6 +718,7 @@ private fun HistoryPage() {
 private fun ParentGuardSection(
     pg: org.ivanivorontsov.launcher.stop.core.ParentGuardSettings,
     stopEnabled: Boolean,
+    gate: (Boolean, String, () -> Unit) -> Unit,
     onChange: (org.ivanivorontsov.launcher.stop.core.ParentGuardSettings) -> Unit,
     ensureFamily: () -> Unit,
 ) {
@@ -777,15 +794,17 @@ private fun ParentGuardSection(
             Info("Жёсткий вариант: Android закроет все настройки Wi-Fi, в том числе подключение к новым сетям. Без него DNS в параметрах Wi-Fi закрывается перехватом экрана.")
         }
         if (deviceOwner) OutlinedButton(onClick = {
-            runCatching {
-                val dpm = ctx.getSystemService(android.app.admin.DevicePolicyManager::class.java)
-                val admin = android.content.ComponentName(ctx, StopAdminReceiver::class.java)
-                dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_VPN)
-                dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_WIFI)
-                if (android.os.Build.VERSION.SDK_INT >= 29) dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_PRIVATE_DNS)
-                @Suppress("DEPRECATION") dpm.clearDeviceOwnerApp(ctx.packageName)
-            }.onSuccess { StopGuard.store.log(HistoryEntry.SETTINGS, "Сняты права владельца устройства"); Toast.makeText(ctx, "Права владельца устройства сняты", Toast.LENGTH_LONG).show() }
-                .onFailure { Toast.makeText(ctx, "Не удалось: ${it.message}", Toast.LENGTH_LONG).show() }
+            gate(true, "Снять права владельца устройства?") {
+                runCatching {
+                    val dpm = ctx.getSystemService(android.app.admin.DevicePolicyManager::class.java)
+                    val admin = android.content.ComponentName(ctx, StopAdminReceiver::class.java)
+                    dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_VPN)
+                    dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_WIFI)
+                    if (android.os.Build.VERSION.SDK_INT >= 29) dpm.clearUserRestriction(admin, android.os.UserManager.DISALLOW_CONFIG_PRIVATE_DNS)
+                    @Suppress("DEPRECATION") dpm.clearDeviceOwnerApp(ctx.packageName)
+                }.onSuccess { StopGuard.store.log(HistoryEntry.SETTINGS, "Сняты права владельца устройства"); Toast.makeText(ctx, "Права владельца устройства сняты", Toast.LENGTH_LONG).show() }
+                    .onFailure { Toast.makeText(ctx, "Не удалось: ${it.message}", Toast.LENGTH_LONG).show() }
+            }
         }) { Text("Снять права владельца устройства") }
     }
 }

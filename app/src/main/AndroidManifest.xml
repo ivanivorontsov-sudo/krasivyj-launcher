@@ -23,6 +23,10 @@
     <!-- Parental DNS lock: never granted by installing. Only if the parent grants it via adb, the launcher can put
          Private DNS back to AdGuard Family by itself. Removed from the Google Play build. -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
+    <permission
+        android:name="org.ivanivorontsov.launcher.permission.READ_THEME_SYNC"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="org.ivanivorontsov.launcher.permission.READ_THEME_SYNC" />
 
     <queries>
         <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent>
@@ -42,6 +46,12 @@
         <package android:name="com.huawei.calendar" />
         <package android:name="com.xiaomi.calendar" />
         <package android:name="com.oneplus.calendar" />
+        <package android:name="org.ivanivorontsov.launcher" />
+        <package android:name="org.ivanivorontsov.launcher.nowisdom" />
+        <package android:name="org.ivanivorontsov.launcher.light" />
+        <package android:name="org.ivanivorontsov.launcher.debug" />
+        <package android:name="org.ivanivorontsov.launcher.nowisdom.debug" />
+        <package android:name="org.ivanivorontsov.launcher.light.debug" />
         <package android:name="ws.xsoh.etar" />
         <package android:name="org.fossify.calendar" />
         <package android:name="com.simplemobiletools.calendar.pro" />
@@ -61,6 +71,7 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:allowBackup="true"
+        android:hasFragileUserData="true"
         android:largeHeap="false"
         android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.Launcher"
@@ -174,6 +185,12 @@
             <meta-data android:name="android.app.device_admin" android:resource="@xml/stop_device_admin" />
             <intent-filter><action android:name="android.app.action.DEVICE_ADMIN_ENABLED" /></intent-filter>
         </receiver>
+
+        <provider
+            android:name=".data.FlavorSyncProvider"
+            android:authorities="${applicationId}.theme.sync"
+            android:exported="true"
+            android:permission="org.ivanivorontsov.launcher.permission.READ_THEME_SYNC" />
 
         <service
             android:name=".service.LockService"

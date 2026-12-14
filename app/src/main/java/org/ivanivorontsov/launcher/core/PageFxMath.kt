@@ -32,6 +32,15 @@ object PageFxMath {
     /** True when the page is the settled current page (offset 0, or a leftover fraction). */
     fun isSettled(o: Float): Boolean = abs(o) <= SETTLE_EPS
 
+    /**
+     * Whether this page is the front one. The value only changes at the halfway point,
+     * so a pager can use it as z-order without placing the whole page on every frame.
+     * Continuous z such as −|offset| has the same order but invalidates layout at 144 Hz,
+     * which is what made «Куб внутри» hitch — worse with a full-screen wallpaper and with
+     * the larger bitmaps of a 4-column grid.
+     */
+    fun drawsInFront(o: Float): Boolean = !isOffscreen(o) && abs(o) <= 0.5f
+
     /** Continuous Accordion progress: it reaches 1 at the viewport edge and stays there beyond it. */
     fun accordionProgress(o: Float): Float =
         if (isSettled(o)) 0f else abs(o).coerceAtMost(1f)
@@ -95,6 +104,12 @@ object PageFxMath {
         val shadowElevation: Float = 0f,
         val modulateAlpha: Boolean = false,
         val cameraDistanceFactor: Float = 24f,
+        /**
+         * Realme 15 5G: Mali-G615 MC2 (2 ядра) и 144 Гц при 1080×2392.
+         * Поворот страницы из отдельных слоёв иконок даёт мелкий лаг на каждой иконке.
+         * Один offscreen-слой на время жеста крутит уже собранную страницу.
+         */
+        val flatten: Boolean = false,
     ) {
         val visible: Boolean get() = alpha > 0f
         val identity: Boolean get() =
@@ -111,26 +126,49 @@ object PageFxMath {
      * its hinge; it is not switched to a second hidden/translated state. ModulateAlpha is
      * deliberate even at rest so the compositing strategy never changes at either boundary.
      */
+    /**
+     * Scale-only fold. Alpha stays 1 and compositing stays Auto: a fading accordion used
+     * ModulateAlpha, which allocates a full-screen buffer and blends it with the wallpaper
+     * on every frame. That buffer is what lagged, especially on generated wallpapers and
+     * on 4-column grids (larger icons than 5 columns).
+     */
     fun accordionTransform(o: Float, vertical: Boolean = false): PageTransform {
         val fraction = accordionProgress(o)
-        if (fraction == 0f) return PageTransform(modulateAlpha = true)
+        if (fraction == 0f) return Identity
+        val moving = fraction < 1f
         return if (vertical) {
             PageTransform(
-                alpha = 1f - 0.3f * fraction,
                 scaleY = 1f - fraction,
                 originX = 0.5f,
                 originY = if (o < 0f) 1f else 0f,
-                modulateAlpha = true,
+                flatten = moving,
             )
         } else {
             PageTransform(
-                alpha = 1f - 0.3f * fraction,
                 scaleX = 1f - fraction,
                 originX = if (o < 0f) 1f else 0f,
                 originY = 0.5f,
-                modulateAlpha = true,
+                flatten = moving,
             )
         }
+    }
+
+    /**
+     * While the finger moves, the card under the finger stays put and the other slides.
+     * Once the page is off-screen it is fully hidden: a parked neighbour that stayed
+     * opaque was pulled back onto the current page and the screens stacked after the swipe.
+     */
+    fun stackTransform(o: Float, extent: Float, vertical: Boolean): PageTransform {
+        if (isSettled(o)) return Identity
+        if (isOffscreen(o)) return hidden(o, extent, vertical)
+        if (o > 0f) {
+            val c = o.coerceAtMost(1f)
+            val s = 1f - 0.14f * c
+            val shift = -o * extent
+            return if (vertical) PageTransform(translationY = shift, scaleX = s, scaleY = s, alpha = 1f - 0.35f * c)
+            else PageTransform(translationX = shift, scaleX = s, scaleY = s, alpha = 1f - 0.35f * c)
+        }
+        return Identity
     }
 
     fun hidden(o: Float, pageWidth: Float, vertical: Boolean = false): PageTransform {
@@ -147,6 +185,7 @@ object PageFxMath {
     fun pageTransform(effect: PageEffect, o: Float, pageWidth: Float, pageHeight: Float = pageWidth, vertical: Boolean = false): PageTransform {
         val extent = if (vertical) pageHeight else pageWidth
         if (effect == PageEffect.ACCORDION) return accordionTransform(o, vertical)
+        if (effect == PageEffect.STACK) return stackTransform(o, extent, vertical)
         if (effect == PageEffect.NONE) return if (isOffscreen(o)) hidden(o, extent, vertical) else Identity
         if (isOffscreen(o)) return hidden(o, extent, vertical)
         if (isSettled(o)) return Identity
@@ -158,6 +197,7 @@ object PageFxMath {
                 originX = if (o < 0f) 1f else 0f,
                 originY = 0.5f,
                 rotationY = 90f * o.coerceIn(-1f, 1f),
+                flatten = true,
             )
             PageEffect.FLIP -> PageTransform(
                 translationX = -o * w,
@@ -187,7 +227,7 @@ object PageFxMath {
                 originX = if (o < 0f) 1f else 0f,
                 originY = 0.5f,
                 rotationY = -90f * o.coerceIn(-1f, 1f),
-                alpha = 1f - 0.25f * a.coerceAtMost(1f),
+                flatten = true,
             )
             PageEffect.CAROUSEL -> {
                 val c = a.coerceAtMost(1f)
@@ -307,12 +347,13 @@ object PageFxMath {
                 originX = 0.5f,
                 originY = if (o < 0f) 1f else 0f,
                 rotationX = -90f * o.coerceIn(-1f, 1f),
+                flatten = true,
             )
             PageEffect.CUBE_IN -> PageTransform(
                 originX = 0.5f,
                 originY = if (o < 0f) 1f else 0f,
                 rotationX = 90f * o.coerceIn(-1f, 1f),
-                alpha = 1f - 0.25f * a.coerceAtMost(1f),
+                flatten = true,
             )
             PageEffect.FLIP -> PageTransform(
                 translationY = -o * h,
