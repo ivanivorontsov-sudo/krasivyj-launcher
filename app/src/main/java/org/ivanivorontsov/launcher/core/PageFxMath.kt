@@ -105,9 +105,9 @@ object PageFxMath {
         val modulateAlpha: Boolean = false,
         val cameraDistanceFactor: Float = 24f,
         /**
-         * Realme 15 5G: Mali-G615 MC2 (2 ядра) и 144 Гц при 1080×2392.
-         * Поворот страницы из отдельных слоёв иконок даёт мелкий лаг на каждой иконке.
-         * Один offscreen-слой на время жеста крутит уже собранную страницу.
+         * 1.4.26 hint: render this page into one offscreen texture while it turns.
+         * Since 1.4.27 it is used only when the diagnostic «старый слой страницы» switch is on
+         * (see [compositing]); by default the page is drawn directly with a constant strategy.
          */
         val flatten: Boolean = false,
     ) {
@@ -120,6 +120,37 @@ object PageFxMath {
     }
 
     val Identity = PageTransform()
+
+    /** How a page layer is composited. Mirrors Compose's CompositingStrategy without depending on it. */
+    enum class Compositing { AUTO, MODULATE_ALPHA, OFFSCREEN }
+
+    /**
+     * 1.4.27 compositing policy for page-level effects.
+     *
+     * Default (smooth): always [Compositing.MODULATE_ALPHA], at rest, while moving and when hidden.
+     *  - The strategy never changes during a swipe, so the render thread never allocates or frees
+     *    a full-screen offscreen texture when a gesture starts or a neighbour page appears
+     *    (the FBO churn that AOSP-based launchers removed from Launcher3 page swipes).
+     *  - A translucent page (stack, zoom, depth, wheel, carousel, spin, fade) is not redrawn into
+     *    a temporary full-screen saveLayer every frame: alpha is applied to each draw op instead.
+     *    At alpha 1 this is exactly the same as Auto.
+     *
+     * [legacy] = true reproduces 1.4.26 (Offscreen while a cube / accordion page turns) for A/B
+     * comparison from «Диагностика фризов».
+     */
+    fun compositing(t: PageTransform, legacy: Boolean): Compositing = when {
+        !legacy -> Compositing.MODULATE_ALPHA
+        t.modulateAlpha -> Compositing.MODULATE_ALPHA
+        t.flatten -> Compositing.OFFSCREEN
+        else -> Compositing.AUTO
+    }
+
+    /** Accordion variant of [compositing]; [fraction] is [accordionProgress]. */
+    fun accordionCompositing(fraction: Float, legacy: Boolean): Compositing = when {
+        !legacy -> Compositing.MODULATE_ALPHA
+        fraction == 0f || fraction >= 1f -> Compositing.AUTO
+        else -> Compositing.OFFSCREEN
+    }
 
     /**
      * Continuous Accordion fold. At |offset| >= 1 the page has zero width and remains on

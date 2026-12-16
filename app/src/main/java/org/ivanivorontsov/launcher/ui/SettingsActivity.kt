@@ -883,10 +883,11 @@ private fun HomeScreenSettings() {
             SwitchRow("Упрощённый дом: без живых плиток", cfg.diagNoLive) { v -> store.update { it.copy(diagNoLive = v) } }
             SwitchRow("Упрощённый дом: без виджетов", cfg.diagNoWidgets) { v -> store.update { it.copy(diagNoWidgets = v) } }
             SwitchRow("Упрощённый дом: без анимаций возврата", cfg.diagNoAnim) { v -> store.update { it.copy(diagNoAnim = v) } }
+            SwitchRow("Старый слой страницы при перелистывании (как в 1.4.26)", cfg.diagLegacyPageLayer) { v -> store.update { it.copy(diagLegacyPageLayer = v) } }
             val ctx = androidx.compose.ui.platform.LocalContext.current
             OutlinedButton(onClick = {
                 val extra = "Настройки: home=${cfg.homeAnim} back=${cfg.backAnim} длит=${cfg.returnDurationMs} эффект=${cfg.homeIconFx} тема=${spec.id} обои=${spec.wallpaper} блюр=${spec.blur} " +
-                    "диаг: обои=${cfg.diagNoWallpaper} блюр=${cfg.diagNoBlur} плитки=${cfg.diagNoLive} виджеты=${cfg.diagNoWidgets} аним=${cfg.diagNoAnim}"
+                    "диаг: обои=${cfg.diagNoWallpaper} блюр=${cfg.diagNoBlur} плитки=${cfg.diagNoLive} виджеты=${cfg.diagNoWidgets} аним=${cfg.diagNoAnim} слой=${cfg.diagLegacyPageLayer}"
                 val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
                 cm.setPrimaryClip(android.content.ClipData.newPlainText("СуперСмарт отчёт", org.ivanivorontsov.launcher.JankMonitor.report(extra)))
                 android.widget.Toast.makeText(ctx, "Отчёт скопирован", android.widget.Toast.LENGTH_SHORT).show()

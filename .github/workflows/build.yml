@@ -7,7 +7,7 @@ concurrency:
 
 on:
   push:
-    branches: [main, release/1.4.8, release/1.4.14, release/1.4.16, release/1.4.17, release/1.4.18, release/1.4.19, release/1.4.20, release/1.4.21, release/1.4.22, release/1.4.25]
+    branches: [main, release/1.4.8, release/1.4.14, release/1.4.16, release/1.4.17, release/1.4.18, release/1.4.19, release/1.4.20, release/1.4.21, release/1.4.22, release/1.4.25, fix/anim-144hz]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -66,6 +66,10 @@ jobs:
           elif [[ "$GITHUB_REF" == "refs/heads/release/1.4.25" ]]; then
             VERSION_NAME=1.4.25
             VERSION_CODE=1650
+          elif [[ "$GITHUB_REF" == "refs/heads/fix/anim-144hz" ]]; then
+            # Test build for the phone: signed with the release key, uploaded as a workflow artifact only (no release).
+            VERSION_NAME=1.4.27
+            VERSION_CODE=1670
           else
             VERSION_NAME=1.0.${GITHUB_RUN_NUMBER}-ci
             VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
@@ -103,7 +107,7 @@ jobs:
           SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
         run: |
           mkdir -p dist
-          if [[ "$GITHUB_REF" == "refs/heads/release/1.4.8" || "$GITHUB_REF" == "refs/heads/release/1.4.14" || "$GITHUB_REF" == "refs/heads/release/1.4.16" || "$GITHUB_REF" == "refs/heads/release/1.4.17" || "$GITHUB_REF" == "refs/heads/release/1.4.18" || "$GITHUB_REF" == "refs/heads/release/1.4.19" || "$GITHUB_REF" == "refs/heads/release/1.4.20" || "$GITHUB_REF" == "refs/heads/release/1.4.21" || "$GITHUB_REF" == "refs/heads/release/1.4.22" || "$GITHUB_REF" == "refs/heads/release/1.4.25" || "$GITHUB_REF" == refs/tags/v* ]]; then
+          if [[ "$GITHUB_REF" == "refs/heads/release/1.4.8" || "$GITHUB_REF" == "refs/heads/release/1.4.14" || "$GITHUB_REF" == "refs/heads/release/1.4.16" || "$GITHUB_REF" == "refs/heads/release/1.4.17" || "$GITHUB_REF" == "refs/heads/release/1.4.18" || "$GITHUB_REF" == "refs/heads/release/1.4.19" || "$GITHUB_REF" == "refs/heads/release/1.4.20" || "$GITHUB_REF" == "refs/heads/release/1.4.21" || "$GITHUB_REF" == "refs/heads/release/1.4.22" || "$GITHUB_REF" == "refs/heads/release/1.4.25" || "$GITHUB_REF" == "refs/heads/fix/anim-144hz" || "$GITHUB_REF" == refs/tags/v* ]]; then
             ./gradlew --stacktrace assembleFullRelease assembleNowisdomRelease assembleLightRelease
             cp app/build/outputs/apk/full/release/app-full-release.apk "dist/SuperSmart-${VERSION_NAME}-full.apk"
             cp app/build/outputs/apk/nowisdom/release/app-nowisdom-release.apk "dist/SuperSmart-${VERSION_NAME}-bez-mudrosti.apk"

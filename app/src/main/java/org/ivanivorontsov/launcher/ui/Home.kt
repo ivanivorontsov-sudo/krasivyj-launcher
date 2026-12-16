@@ -187,6 +187,7 @@ fun LauncherRoot(ui: UiState) {
     // Keys of forbidden apps: veiled in the layout (no gaps), edits keep their places for later.
     val veil = remember(allApps, stop.hidden) { if (stop.hidden.isEmpty()) emptySet() else allApps.filter { it.pkg in stop.hidden }.map { it.key }.toSet() }
     org.ivanivorontsov.launcher.core.LayoutVeil.keys = veil
+    org.ivanivorontsov.launcher.core.PageFxTuning.legacyOffscreen = config.diagLegacyPageLayer
     // 1.3.9: in grid themes the clock is a normal home widget; older layouts get it once at the top of page 1.
     val migrateClock = spec.layout == HomeLayout.GRID && spec.clockStyle != ClockStyle.NONE
     val layout = remember(config, spec.id, veil, migrateClock, spec.columns) {
