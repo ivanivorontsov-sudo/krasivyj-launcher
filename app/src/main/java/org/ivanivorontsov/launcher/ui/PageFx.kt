@@ -3,7 +3,6 @@ package org.ivanivorontsov.launcher.ui
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -11,10 +10,12 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.zIndex
 import org.ivanivorontsov.launcher.core.AnimGuard
 import org.ivanivorontsov.launcher.core.PageEffect
 import org.ivanivorontsov.launcher.core.PageFxMath
+import org.ivanivorontsov.launcher.core.PageFxTuning
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -89,11 +90,22 @@ private fun Modifier.zIndexFor(pager: PagerState, page: Int, effect: PageEffect)
     // Cube and the other page effects only swap order at the halfway point. Reading the
     // continuous offset inside layout {} placed every icon on every frame — the hitch in
     // «Куб внутри», louder with a generated wallpaper and with 4-column (larger) icons.
+    //
+    // 1.4.27: the derived "front" flag used to be read during composition, so at the halfway
+    // point of every cube swipe the whole page (and its icons) recomposed in the middle of the
+    // animation — a single long frame at 144 Hz (6.9 ms budget). Now it is read only in the
+    // placement phase of a tiny layout modifier (a deferred state read, see «Jetpack Compose
+    // phases»): the halfway flip re-places one node and never recomposes the page.
     return composed {
-        val front by remember(effect, page) {
+        val front = remember(effect, page, pager) {
             derivedStateOf { PageFxMath.drawsInFront(page - pager.position()) }
         }
-        this.zIndex(if (front) 1f else 0f)
+        this.layout { measurable, constraints ->
+            val placeable = measurable.measure(constraints)
+            layout(placeable.width, placeable.height) {
+                placeable.place(0, 0, zIndex = if (front.value) 1f else 0f)
+            }
+        }
     }
 }
 
@@ -113,6 +125,12 @@ private fun GraphicsLayerScope.resetLayer() {
     compositingStrategy = CompositingStrategy.Auto
 }
 
+private fun PageFxMath.Compositing.toStrategy(): CompositingStrategy = when (this) {
+    PageFxMath.Compositing.AUTO -> CompositingStrategy.Auto
+    PageFxMath.Compositing.MODULATE_ALPHA -> CompositingStrategy.ModulateAlpha
+    PageFxMath.Compositing.OFFSCREEN -> CompositingStrategy.Offscreen
+}
+
 private fun GraphicsLayerScope.applyTransform(t: PageFxMath.PageTransform) {
     translationX = t.translationX
     translationY = t.translationY
@@ -125,20 +143,18 @@ private fun GraphicsLayerScope.applyTransform(t: PageFxMath.PageTransform) {
     shadowElevation = t.shadowElevation
     transformOrigin = TransformOrigin(t.originX, t.originY)
     cameraDistance = t.cameraDistanceFactor * density
-    compositingStrategy = when {
-        t.modulateAlpha -> CompositingStrategy.ModulateAlpha
-        t.flatten -> CompositingStrategy.Offscreen
-        else -> CompositingStrategy.Auto
-    }
+    compositingStrategy = PageFxMath.compositing(t, PageFxTuning.legacyOffscreen).toStrategy()
 }
 
 /** Allocation-free hot path for the full-screen accordion page effect. */
 private fun GraphicsLayerScope.applyAccordionLayer(offset: Float, vertical: Boolean) {
     resetLayer()
     val fraction = PageFxMath.accordionProgress(offset)
-    // One texture while the fold moves, so Mali-G615 does not redraw every icon.
-    // At rest the buffer is dropped: a permanent full-screen layer lagged on other wallpapers.
-    compositingStrategy = if (fraction == 0f || fraction >= 1f) CompositingStrategy.Auto else CompositingStrategy.Offscreen
+    // 1.4.27: the strategy no longer flips to Offscreen when the fold starts and back when it
+    // ends. Each flip allocated and filled a full-screen texture (~10 MB at 1080×2392) on the
+    // first frame of the swipe and freed it at the end — the small, regular hitch. The fold
+    // is a scale only, so drawing the page directly costs less than one texture upload.
+    compositingStrategy = PageFxMath.accordionCompositing(fraction, PageFxTuning.legacyOffscreen).toStrategy()
     if (fraction == 0f) return
     if (vertical) {
         transformOrigin = TransformOrigin(0.5f, if (offset < 0f) 1f else 0f)

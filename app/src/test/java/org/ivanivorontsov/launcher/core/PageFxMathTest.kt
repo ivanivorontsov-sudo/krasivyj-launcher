@@ -230,4 +230,28 @@ class PageFxMathTest {
         assertFalse(foldedAway.flatten)
     }
 
+
+    @Test fun compositingNeverChangesDuringASwipeByDefault() {
+        val effects = PageEffect.values()
+        val offsets = floatArrayOf(-1.2f, -1f, -0.7f, -0.5f, -0.2f, -0.0005f, 0f, 0.0005f, 0.3f, 0.5f, 0.9f, 1f, 1.4f)
+        for (e in effects) for (vertical in booleanArrayOf(false, true)) for (o in offsets) {
+            val t = PageFxMath.pageTransform(e, o, 1080f, 2392f, vertical)
+            assertEquals("$e o=$o v=$vertical", PageFxMath.Compositing.MODULATE_ALPHA, PageFxMath.compositing(t, legacy = false))
+        }
+        for (f in floatArrayOf(0f, 0.01f, 0.5f, 0.99f, 1f)) {
+            assertEquals(PageFxMath.Compositing.MODULATE_ALPHA, PageFxMath.accordionCompositing(f, legacy = false))
+        }
+    }
+
+    @Test fun legacySwitchRestoresOffscreenTurnOf1426() {
+        val moving = PageFxMath.pageTransform(PageEffect.CUBE_IN, 0.4f, 1080f)
+        val rest = PageFxMath.pageTransform(PageEffect.CUBE_IN, 0f, 1080f)
+        assertEquals(PageFxMath.Compositing.OFFSCREEN, PageFxMath.compositing(moving, legacy = true))
+        assertEquals(PageFxMath.Compositing.AUTO, PageFxMath.compositing(rest, legacy = true))
+        val fade = PageFxMath.pageTransform(PageEffect.FADE, 0.4f, 1080f)
+        assertEquals(PageFxMath.Compositing.MODULATE_ALPHA, PageFxMath.compositing(fade, legacy = true))
+        assertEquals(PageFxMath.Compositing.OFFSCREEN, PageFxMath.accordionCompositing(0.4f, legacy = true))
+        assertEquals(PageFxMath.Compositing.AUTO, PageFxMath.accordionCompositing(0f, legacy = true))
+        assertEquals(PageFxMath.Compositing.AUTO, PageFxMath.accordionCompositing(1f, legacy = true))
+    }
 }

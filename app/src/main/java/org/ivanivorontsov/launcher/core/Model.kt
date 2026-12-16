@@ -96,6 +96,8 @@ data class LauncherConfig(
     val diagNoLive: Boolean = false,
     val diagNoWidgets: Boolean = false,
     val diagNoAnim: Boolean = false,
+    /** 1.4.27: A/B switch — render cube / accordion pages into an offscreen texture while they turn (1.4.26 behaviour). */
+    val diagLegacyPageLayer: Boolean = false,
     /** 1.3.8: how many times the clock widget shows (1..3) and the zone + caption of each. */
     val clockZoneCount: Int = 1,
     val clockZones: List<ClockZone> = emptyList(),
