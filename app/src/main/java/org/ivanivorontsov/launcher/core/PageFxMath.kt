@@ -41,9 +41,35 @@ object PageFxMath {
      */
     fun drawsInFront(o: Float): Boolean = !isOffscreen(o) && abs(o) <= 0.5f
 
+    /** Threshold above which a folded Accordion page is hidden to avoid near-singular scaleX -> 0 rasterization. */
+    const val ACCORDION_HIDE_THRESHOLD = 0.985f
+
     /** Continuous Accordion progress: it reaches 1 at the viewport edge and stays there beyond it. */
     fun accordionProgress(o: Float): Float =
         if (isSettled(o)) 0f else abs(o).coerceAtMost(1f)
+
+    /** True while a page still occupies a column on the 360° vertical cylinder drum (front or back). */
+    fun isCylinder3DVisible(o: Float): Boolean = abs(o) < 1.85f
+
+    /** Back-face alpha on the 360° cylinder drum (mirrored icons seen through the drum). */
+    fun cylinder3DBackAlpha(theta: Float): Float {
+        val backFactor = (-cos(theta)).coerceIn(0f, 1f)
+        return 0.28f + 0.30f * backFactor
+    }
+
+    /**
+     * Gentle wallpaper parallax and 3D sway for the 360° cylindrical carousel, clamped so edges never show
+     * when the wallpaper is pre-scaled to 1.12x. Returns (translationX, rotationYDeg).
+     */
+    fun wallpaperCylinderShift(pos: Float, pageCount: Int, width: Float): Pair<Float, Float> {
+        if (width <= 0f || pageCount <= 1) return 0f to 0f
+        val maxShift = width * 0.048f
+        val norm = ((pos / (pageCount - 1).coerceAtLeast(1)) - 0.5f) * 2f
+        val tx = (-norm.coerceIn(-1f, 1f)) * maxShift
+        val frac = pos - pos.roundToInt()
+        val sway = (-frac * 5.5f).coerceIn(-2.8f, 2.8f)
+        return tx to sway
+    }
 
     /**
      * Sibling draw order for a page at signed offset [o] = page - pagerPosition.

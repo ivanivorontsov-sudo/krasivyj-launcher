@@ -156,7 +156,7 @@ fun rememberWallpaper(spec: ThemeSpec, wPx: Int, hPx: Int, tilePhoto: String?): 
             }
             val tilePhotoBitmap = if (pickedPhoto == null && tall && tilePhoto != null)
                 Wallpapers.loadPhoto(ctx, Uri.parse(tilePhoto), wPx, h) else null
-            val bmp: Bitmap = fromDisk ?: (pickedPhoto ?: tilePhotoBitmap ?: Wallpapers.render(spec, wPx, h)).also { b ->
+            val bmp: Bitmap = fromDisk ?: (pickedPhoto ?: tilePhotoBitmap ?: Wallpapers.render(spec, wPx, h, context = ctx)).also { b ->
                 try {
                     ctx.cacheDir.listFiles { _, n -> n.startsWith("wall_") }?.forEach { it.delete() }
                     file.outputStream().use { b.compress(Bitmap.CompressFormat.JPEG, 94, it) }
@@ -176,16 +176,16 @@ fun LauncherRoot(ui: UiState) {
     val config by app.store.config.collectAsStateCompat()
     val spec = if (config.diagNoBlur && spec0.blur) remember(spec0) { spec0.copy(blur = false) } else spec0
     val allApps by app.apps.apps.collectAsStateCompat()
-    // «Стоп-экран»: forbidden apps simply do not exist for the launcher (home, dock, folders, drawer, search, tiles).
-    val stop by org.ivanivorontsov.launcher.stop.StopGuard.view.collectAsStateCompat()
-    val apps = remember(allApps, stop.hidden) { if (stop.hidden.isEmpty()) allApps else allApps.filter { it.pkg !in stop.hidden } }
+    // «Стоп-экран»: collect only the hidden package set so 10-second screen-time ticks never recompose the home screen.
+    val hiddenPkgs by org.ivanivorontsov.launcher.stop.StopGuard.hiddenPackages.collectAsStateCompat()
+    val apps = remember(allApps, hiddenPkgs) { if (hiddenPkgs.isEmpty()) allApps else allApps.filter { it.pkg !in hiddenPkgs } }
     val animations = ui.animations
     ui.drawer.animationsEnabled = animations
     ui.themeId = spec.id
     val byKey = remember(apps) { apps.associateBy { it.key } }
     val visibleApps = remember(apps, config.hidden) { apps.filter { it.key !in config.hidden } }
     // Keys of forbidden apps: veiled in the layout (no gaps), edits keep their places for later.
-    val veil = remember(allApps, stop.hidden) { if (stop.hidden.isEmpty()) emptySet() else allApps.filter { it.pkg in stop.hidden }.map { it.key }.toSet() }
+    val veil = remember(allApps, hiddenPkgs) { if (hiddenPkgs.isEmpty()) emptySet() else allApps.filter { it.pkg in hiddenPkgs }.map { it.key }.toSet() }
     org.ivanivorontsov.launcher.core.LayoutVeil.keys = veil
     org.ivanivorontsov.launcher.core.PageFxTuning.legacyOffscreen = config.diagLegacyPageLayer
     // 1.3.9: in grid themes the clock is a normal home widget; older layouts get it once at the top of page 1.
@@ -210,20 +210,6 @@ fun LauncherRoot(ui: UiState) {
             val wall = if (config.diagNoWallpaper) null else rememberWallpaper(spec, wPx, hPx, config.tileBackgroundUri)
             val colors = LocalColors.current
 
-            // Background: code-drawn wallpaper, or the phone wallpaper shows through the transparent window.
-            if (wall != null && !wall.tall) Image(wall.full, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            else if (wall?.tall == true || spec.layout == HomeLayout.TILES || config.diagNoWallpaper) Box(Modifier.fillMaxSize().background(colors.background))
-
-            // Icons of placed apps first (from the disk cache → instant), then everything else for the drawer.
-            LaunchedEffect(apps, spec.iconShape, spec.iconSizeDp, spec.columns, spec.rows, wPx, hPx, spec.showLabels) {
-                if (apps.isNotEmpty()) {
-                    val placed = layout.placedApps().toHashSet()
-                    val s = GridFit.screen(with(density) { wPx.toDp().value }, with(density) { hPx.toDp().value }, spec.columns, spec.rows, spec.iconSizeDp.toFloat(), spec.showLabels)
-                    val iconPx = with(density) { s.fit.iconDp.dp.roundToPx() }
-                    app.icons.prefetch(apps.sortedBy { if (it.key in placed) 0 else 1 }, spec.iconShape, iconPx)
-                }
-            }
-
             val dragging = ui.drag.item != null
             val landscape = maxWidth > maxHeight
             val screen = remember(maxWidth, maxHeight, spec.columns, spec.rows, spec.iconSizeDp, spec.showLabels) {
@@ -236,6 +222,37 @@ fun LauncherRoot(ui: UiState) {
                 else t + packedCount + (if (dragging) 1 else 0)
             val countState = androidx.compose.runtime.rememberUpdatedState(pageCount)
             val homePager = rememberPagerState(initialPage = ui.lastPagerPage ?: t) { countState.value }
+            val activePageFx = LocalPageEffect.current
+
+            // Background: code-drawn or bundled wallpaper, or the phone wallpaper shows through the transparent window.
+            // With CYLINDER_3D, the wallpaper smoothly shifts/sways in a GPU graphicsLayer as pages turn.
+            if (wall != null && !wall.tall) {
+                val wallMod = if (activePageFx == org.ivanivorontsov.launcher.core.PageEffect.CYLINDER_3D && !landscape) {
+                    Modifier.fillMaxSize().graphicsLayer {
+                        val (tx, sway) = org.ivanivorontsov.launcher.core.PageFxMath.wallpaperCylinderShift(
+                            homePager.position(), homePager.pageCount, size.width,
+                        )
+                        scaleX = 1.12f
+                        scaleY = 1.12f
+                        translationX = tx
+                        rotationY = sway
+                        cameraDistance = 24f * density
+                    }
+                } else Modifier.fillMaxSize()
+                Image(wall.full, null, wallMod, contentScale = ContentScale.Crop)
+            } else if (wall?.tall == true || spec.layout == HomeLayout.TILES || config.diagNoWallpaper) {
+                Box(Modifier.fillMaxSize().background(colors.background))
+            }
+
+            // Icons of placed apps first (from the disk cache → instant), then everything else for the drawer.
+            LaunchedEffect(apps, spec.iconShape, spec.iconSizeDp, spec.columns, spec.rows, wPx, hPx, spec.showLabels) {
+                if (apps.isNotEmpty()) {
+                    val placed = layout.placedApps().toHashSet()
+                    val s = GridFit.screen(with(density) { wPx.toDp().value }, with(density) { hPx.toDp().value }, spec.columns, spec.rows, spec.iconSizeDp.toFloat(), spec.showLabels)
+                    val iconPx = with(density) { s.fit.iconDp.dp.roundToPx() }
+                    app.icons.prefetch(apps.sortedBy { if (it.key in placed) 0 else 1 }, spec.iconShape, iconPx)
+                }
+            }
             var prevLandscape by remember { mutableStateOf(landscape) }
             LaunchedEffect(homePager.currentPage, homePager.isScrollInProgress) {
                 if (!homePager.isScrollInProgress) ui.lastPagerPage = homePager.currentPage
@@ -585,7 +602,8 @@ fun GridHome(ui: UiState, layout: ScreenLayout, byKey: Map<String, AppInfo>, wal
                         PageDots(pager, pageCountShown, vertical = true)
                     }
                 } else {
-                    HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth().clipToBounds(), flingBehavior = fling, beyondViewportPageCount = 1, key = { it }) { pageBody(it) }
+                    val beyondPages = if (effect == org.ivanivorontsov.launcher.core.PageEffect.CYLINDER_3D) 2 else 1
+                    HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth().clipToBounds(), flingBehavior = fling, beyondViewportPageCount = beyondPages, key = { it }) { pageBody(it) }
                     PageDots(pager, pageCountShown)
                 }
                 Dock(ui, preview, byKey, wall, host.dockRef, landscape = landscape, dockHeightDp = screen.dockHeightDp.takeIf { landscape }, dockIconDp = screen.dockIconDp.takeIf { landscape }, columns = screen.columns)
@@ -648,12 +666,14 @@ private fun AppPage(ui: UiState, items: List<Placed>, layout: ScreenLayout, byKe
                         // Column centre relative to the page centre: the cylinder/wave bends each column separately.
                         val cx = insetPx + pl.col * cw + bw / 2f - pageW / 2f
                         val pos = fx.pager.position()
-                        val bend = if (fx.effect == org.ivanivorontsov.launcher.core.PageEffect.CYLINDER) {
+                        val isCylinder = fx.effect == org.ivanivorontsov.launcher.core.PageEffect.CYLINDER ||
+                            fx.effect == org.ivanivorontsov.launcher.core.PageEffect.CYLINDER_3D
+                        val bend = if (isCylinder) {
                             org.ivanivorontsov.launcher.core.PageFxMath.bend(pos)
                         } else 0f
                         // At rest, place without a layer so leftover 3D transforms cannot stick
                         // and HWUI does not keep per-icon offscreen buffers.
-                        if (bend <= 0.001f && fx.effect != org.ivanivorontsov.launcher.core.PageEffect.CYLINDER) {
+                        if (bend <= 0.001f && !isCylinder) {
                             p.placeWithLayer(x, y) { itemPageLayer(fx, cx, 0f, pageW, c.maxHeight.toFloat()) }
                         } else if (bend <= 0.001f) {
                             p.place(x, y)

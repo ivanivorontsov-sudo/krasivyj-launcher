@@ -201,14 +201,22 @@ object Device {
         }
     }
 
-    /** Returns the number of Compose roots updated; requests are not inherited by child Views. */
+    /**
+     * Returns the number of Compose roots updated. On API 35+ (Android 15/16), View.setRequestedFrameRate
+     * is not inherited by child Views, and the actual drawing View is AndroidComposeView inside ComposeView —
+     * so we must set it on both ComposeView and its child Views.
+     */
     private fun requestComposeFrameRate(root: View, requested: Float): Int {
+        var updated = 0
         if (root is ComposeView) {
             requestFrameRate(root, requested)
-            return 1
+            updated += 1
+            for (index in 0 until root.childCount) {
+                requestFrameRate(root.getChildAt(index), requested)
+            }
+            return updated
         }
         if (root !is ViewGroup) return 0
-        var updated = 0
         for (index in 0 until root.childCount) {
             updated += requestComposeFrameRate(root.getChildAt(index), requested)
         }

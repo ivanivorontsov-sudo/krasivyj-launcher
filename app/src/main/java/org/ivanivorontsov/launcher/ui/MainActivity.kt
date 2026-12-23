@@ -287,6 +287,7 @@ class MainActivity : ComponentActivity(), LauncherActions, WidgetBinder {
 
     override fun onResume() {
         super.onResume()
+        LockService.onLauncherForegroundChanged(true)
         resumeUptime = SystemClock.uptimeMillis()
         stoppedByScreenOff = false
         // No secure lock screen (or USER_PRESENT missed by the OEM): play on resume / focus.
@@ -540,6 +541,7 @@ class MainActivity : ComponentActivity(), LauncherActions, WidgetBinder {
     }
 
     override fun onPause() {
+        LockService.onLauncherForegroundChanged(false)
         super.onPause(); wasResumed = false; ui.resumed = false; ui.menu = null
         // 1.3.9: another app opened while the card was still flying — drop the overlay now.
         if (ui.returning != null && returnArmed) forceEndReturn("pause")

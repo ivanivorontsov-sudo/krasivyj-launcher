@@ -57,7 +57,53 @@ object Wallpapers {
         } catch (_: Exception) { null }
     }
 
-    fun render(spec: ThemeSpec, w: Int, h: Int, seed: Int = spec.id.hashCode()): Bitmap {
+    /** Decode and centre-crop a bundled freely-licensed wallpaper from assets. */
+    fun loadAsset(context: Context, assetPath: String, width: Int, height: Int): Bitmap? {
+        return try {
+            val targetW = max(width, 1)
+            val targetH = max(height, 1)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.assets.open(assetPath).use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null else {
+                var sample = 1
+                while (max(bounds.outWidth / (sample * 2), bounds.outHeight / (sample * 2)) >= max(targetW, targetH)) sample *= 2
+                val source = context.assets.open(assetPath).use {
+                    BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+                }
+                if (source == null) null else {
+                    val scale = max(targetW / source.width.toFloat(), targetH / source.height.toFloat())
+                    val cropW = (targetW / scale).toInt().coerceIn(1, source.width)
+                    val cropH = (targetH / scale).toInt().coerceIn(1, source.height)
+                    val cropped = Bitmap.createBitmap(source, (source.width - cropW) / 2, (source.height - cropH) / 2, cropW, cropH)
+                    val result = if (cropped.width == targetW && cropped.height == targetH) cropped
+                                 else Bitmap.createScaledBitmap(cropped, targetW, targetH, true)
+                    if (cropped !== source && cropped !== result) cropped.recycle()
+                    if (source !== result) source.recycle()
+                    result
+                }
+            }
+        } catch (_: Exception) { null }
+    }
+
+    private fun assetFor(style: WallpaperStyle): String? = when (style) {
+        WallpaperStyle.LUNAR_STONES -> "wallpapers/lunar_stones.webp"
+        WallpaperStyle.PLANET_STACK -> "wallpapers/planet_stack.webp"
+        WallpaperStyle.COSMIC_SATURN -> "wallpapers/cosmic_saturn.webp"
+        else -> null
+    }
+
+    fun render(spec: ThemeSpec, w: Int, h: Int, seed: Int = spec.id.hashCode(), context: Context? = null): Bitmap {
+        assetFor(spec.wallpaper)?.let { path ->
+            if (context != null) loadAsset(context, path, w, h)?.let { loaded ->
+                if (spec.wallpaperDim > 0f) {
+                    val dimmed = loaded.copy(Bitmap.Config.ARGB_8888, true)
+                    Canvas(dimmed).drawColor(Color.argb((spec.wallpaperDim * 255).toInt().coerceIn(0, 220), 0, 0, 0))
+                    if (dimmed !== loaded) loaded.recycle()
+                    return dimmed
+                }
+                return loaded
+            }
+        }
         val bmp = Bitmap.createBitmap(max(w, 1), max(h, 1), Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         val cols = spec.wallpaperColors.map { it.toInt() }.ifEmpty { listOf(spec.background.toInt(), spec.accent.toInt()) }
@@ -105,7 +151,7 @@ object Wallpapers {
             WallpaperStyle.SYNTHWAVE -> synthwave(c, W, H, cols, p)
             WallpaperStyle.PIXEL -> pixel(c, w, h, rnd)
             WallpaperStyle.AQUARIUM -> aquarium(c, W, H, cols, rnd, p)
-            WallpaperStyle.SPACE -> space(c, W, H, cols, rnd, p)
+            WallpaperStyle.SPACE, WallpaperStyle.LUNAR_STONES, WallpaperStyle.PLANET_STACK, WallpaperStyle.COSMIC_SATURN -> space(c, W, H, cols, rnd, p)
             WallpaperStyle.WATERCOLOR -> {
                 c.drawColor(spec.background.toInt())
                 repeat(9) {

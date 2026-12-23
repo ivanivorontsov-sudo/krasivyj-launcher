@@ -56,7 +56,7 @@ fun ThemePreview(spec: ThemeSpec, selected: Boolean, modifier: Modifier = Modifi
         if (value == null) {
             val bmp = withContext(Dispatchers.IO) {
                 spec.customWallpaperPath?.let { Wallpapers.loadPhoto(context, Uri.fromFile(File(it)), 270, 540) }
-                    ?: if (spec.wallpaper != WallpaperStyle.SYSTEM) Wallpapers.render(spec, 270, 540) else null
+                    ?: if (spec.wallpaper != WallpaperStyle.SYSTEM) Wallpapers.render(spec, 270, 540, context = context) else null
             }
             if (bmp != null) value = bmp.asImageBitmap().also { thumbCache[key] = it }
         }

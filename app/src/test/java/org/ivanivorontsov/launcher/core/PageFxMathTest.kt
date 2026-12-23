@@ -254,4 +254,31 @@ class PageFxMathTest {
         assertEquals(PageFxMath.Compositing.AUTO, PageFxMath.accordionCompositing(0f, legacy = true))
         assertEquals(PageFxMath.Compositing.AUTO, PageFxMath.accordionCompositing(1f, legacy = true))
     }
+
+    @Test fun cylinder3DShowsAdjacentAndOppositePagesAndSoftensBackAlpha() {
+        assertTrue(PageFxMath.isCylinder3DVisible(0f))
+        assertTrue(PageFxMath.isCylinder3DVisible(1.5f))
+        assertTrue(PageFxMath.isCylinder3DVisible(-1.5f))
+        assertFalse(PageFxMath.isCylinder3DVisible(2.0f))
+
+        val edgeAlpha = PageFxMath.cylinder3DBackAlpha((Math.PI * 0.55).toFloat())
+        val rearAlpha = PageFxMath.cylinder3DBackAlpha(Math.PI.toFloat())
+        assertTrue("back alpha near edge: $edgeAlpha", edgeAlpha in 0.25f..0.40f)
+        assertTrue("back alpha at rear center: $rearAlpha", rearAlpha in 0.50f..0.62f)
+        assertTrue("rear center should be clearer than side edge", rearAlpha > edgeAlpha)
+    }
+
+    @Test fun wallpaperCylinderShiftStaysBoundedInsideScaleMargin() {
+        val (tx0, sway0) = PageFxMath.wallpaperCylinderShift(0f, 4, 1080f)
+        val (txMid, swayMid) = PageFxMath.wallpaperCylinderShift(1.5f, 4, 1080f)
+        val (txEnd, swayEnd) = PageFxMath.wallpaperCylinderShift(3f, 4, 1080f)
+        assertTrue("settled page has zero sway", kotlin.math.abs(sway0) < 1e-4f && kotlin.math.abs(swayEnd) < 1e-4f)
+        assertTrue("mid-swipe has gentle sway", kotlin.math.abs(swayMid) > 0.5f && kotlin.math.abs(swayMid) <= 2.8f)
+        assertTrue("parallax never exceeds 5% of width", kotlin.math.abs(tx0) <= 1080f * 0.05f && kotlin.math.abs(txEnd) <= 1080f * 0.05f)
+        assertTrue("parallax moves opposite to page direction", tx0 > 0f && txEnd < 0f)
+    }
+
+    @Test fun accordionHideThresholdIsCloseToFullFold() {
+        assertTrue(PageFxMath.ACCORDION_HIDE_THRESHOLD in 0.97f..0.995f)
+    }
 }

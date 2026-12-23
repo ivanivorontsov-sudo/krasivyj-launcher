@@ -50,7 +50,7 @@ object WallpaperApplier {
             val bmp = spec.customWallpaperPath?.let { path ->
                 Wallpapers.loadPhoto(app, Uri.fromFile(File(path)), w, h)
             } ?: if (spec.wallpaper != org.ivanivorontsov.launcher.core.WallpaperStyle.SYSTEM) {
-                Wallpapers.render(spec, w, h)
+                Wallpapers.render(spec, w, h, context = app)
             } else null
             if (bmp != null) {
                 try {

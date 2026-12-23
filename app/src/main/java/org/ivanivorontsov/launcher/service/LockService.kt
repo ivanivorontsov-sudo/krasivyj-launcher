@@ -19,6 +19,9 @@ import org.ivanivorontsov.launcher.ui.MainActivity
 class LockService : AccessibilityService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastHome = 0L
+    private var lastAppliedEvents = Int.MIN_VALUE
+    private var lastAppliedTimeout = Long.MIN_VALUE
+    private var lastAppliedAllPackages: Boolean? = null
     private val ime by lazy {
         runCatching {
             getSystemService(android.view.inputmethod.InputMethodManager::class.java)
@@ -46,22 +49,34 @@ class LockService : AccessibilityService() {
         val trackForeground = config?.digitOverlay == true &&
             config.digitMode == org.ivanivorontsov.launcher.core.DigitMode.APP
         val guardScan = stopEnabled && org.ivanivorontsov.launcher.stop.ParentShield.anyActive()
-        val events = LockServicePolicy.eventTypes(stopEnabled, trackForeground, guardScan)
+        val events = LockServicePolicy.eventTypes(stopEnabled, trackForeground, guardScan, launcherInForeground)
         val packages = LockServicePolicy.packageNames(stopEnabled, trackForeground)
+        // While Stop Screen is active, deliver every foreground transition immediately.
+        val timeout = LockServicePolicy.notificationTimeoutMs(stopEnabled, trackForeground)
+        val allPackages = packages == null
+        if (lastAppliedEvents == events && lastAppliedTimeout == timeout && lastAppliedAllPackages == allPackages) return
+
         val info = runCatching { serviceInfo }.getOrNull() ?: return
         val samePackages = if (events == 0) {
             info.packageNames.isNullOrEmpty()
         } else {
             info.packageNames?.toSet() == packages?.toSet()
         }
-        // While Stop Screen is active, deliver every foreground transition immediately.
-        val timeout = LockServicePolicy.notificationTimeoutMs(stopEnabled, trackForeground)
-        if (info.eventTypes == events && samePackages && info.notificationTimeout == timeout) return
+        if (info.eventTypes == events && samePackages && info.notificationTimeout == timeout) {
+            lastAppliedEvents = events
+            lastAppliedTimeout = timeout
+            lastAppliedAllPackages = allPackages
+            return
+        }
 
         info.eventTypes = events
         info.packageNames = packages
         info.notificationTimeout = timeout
-        runCatching { setServiceInfo(info) }
+        if (runCatching { setServiceInfo(info) }.isSuccess) {
+            lastAppliedEvents = events
+            lastAppliedTimeout = timeout
+            lastAppliedAllPackages = allPackages
+        }
     }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
@@ -82,6 +97,11 @@ class LockService : AccessibilityService() {
 
         val pkg = e.packageName?.toString() ?: return
         if (pkg != "com.android.systemui" && pkg !in ime) {
+            val ownNow = (pkg == packageName)
+            if (ownNow != launcherInForeground) {
+                launcherInForeground = ownNow
+                refreshEventSubscription()
+            }
             if (state.enabled) StopGuard.lastForeground = pkg
             if (trackForeground) ForegroundClock.note(pkg)
         }
@@ -421,6 +441,12 @@ class LockService : AccessibilityService() {
             Build.VERSION.SDK_INT >= 28 && instance?.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) == true
 
         fun notifications(): Boolean = instance?.performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS) == true
+        @Volatile var launcherInForeground: Boolean = false
+        fun onLauncherForegroundChanged(inForeground: Boolean) {
+            if (launcherInForeground == inForeground) return
+            launcherInForeground = inForeground
+            instance?.refreshEventSubscription()
+        }
         fun refreshEventSubscription() { instance?.refreshEventSubscription() }
 
         val HOME_PICKER_PKGS = setOf(
@@ -496,10 +522,18 @@ internal object HomePickerPolicy {
 
 /** The least expensive accessibility event stream that still supports the enabled features. */
 internal object LockServicePolicy {
-    fun eventTypes(stopEnabled: Boolean, trackForeground: Boolean, guardScan: Boolean = false): Int {
+    fun eventTypes(
+        stopEnabled: Boolean,
+        trackForeground: Boolean,
+        guardScan: Boolean = false,
+        launcherInForeground: Boolean = false,
+    ): Int {
         if (!stopEnabled && !trackForeground) return 0
-        // VPN interception needs page updates (search results) and typed text, not only window switches.
-        if (stopEnabled && guardScan) return AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+        // While our own launcher is in the foreground, skip global content/text events so Compose's
+        // accessibility delegate does not rebuild semantics on every 144 Hz swipe frame (Issue 288352484).
+        // TYPE_WINDOW_STATE_CHANGED stays active at 0 ms delay, so opening any external app immediately
+        // re-enables content/text scanning for VPN/DNS protection.
+        if (stopEnabled && guardScan && !launcherInForeground) return AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
             AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED or AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
         return AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
     }

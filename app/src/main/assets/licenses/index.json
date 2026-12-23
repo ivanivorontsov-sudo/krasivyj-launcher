@@ -538,6 +538,15 @@
    "text": "MIT-PrivateDNSAndroid",
    "use": "замок DNS: возврат «Частного DNS» на AdGuard Family при выданном через adb разрешении",
    "url": "https://github.com/karasevm/PrivateDNSAndroid"
+  },
+  {
+   "name": "NASA / GSFC / JPL-Caltech Planetary Imagery (обои «Луна на камнях», «Стопка планет», «Сатурн и Нептун»)",
+   "version": "GSFC_20171208_Archive_e001861, PIA00407, PIA02873, PIA14922, PIA01492",
+   "author": "NASA / Goddard Space Flight Center / JPL-Caltech",
+   "license": "Public Domain (NASA) + CC0 1.0",
+   "text": "NASA-Public-Domain",
+   "use": "встроенные космические обои в assets/wallpapers/",
+   "url": "https://images.nasa.gov/"
   }
  ],
  "texts": {
@@ -546,6 +555,7 @@
   "MIT-onnxruntime": "onnxruntime-LICENSE.txt",
   "onnxruntime-notices": "onnxruntime-ThirdPartyNotices.txt",
   "MIT-rubert-tiny2": "rubert-tiny2-MIT.txt",
-  "MIT-PrivateDNSAndroid": "PrivateDNSAndroid-MIT.txt"
+  "MIT-PrivateDNSAndroid": "PrivateDNSAndroid-MIT.txt",
+  "NASA-Public-Domain": "NASA-Wallpapers-PublicDomain.txt"
  }
 }

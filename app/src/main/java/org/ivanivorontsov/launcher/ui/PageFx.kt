@@ -146,22 +146,43 @@ private fun GraphicsLayerScope.applyTransform(t: PageFxMath.PageTransform) {
     compositingStrategy = PageFxMath.compositing(t, PageFxTuning.legacyOffscreen).toStrategy()
 }
 
-/** Allocation-free hot path for the full-screen accordion page effect. */
+/** Allocation-free hot path for the full-screen accordion page effect (1.4.28). */
 private fun GraphicsLayerScope.applyAccordionLayer(offset: Float, vertical: Boolean) {
-    resetLayer()
     val fraction = PageFxMath.accordionProgress(offset)
-    // 1.4.27: the strategy no longer flips to Offscreen when the fold starts and back when it
-    // ends. Each flip allocated and filled a full-screen texture (~10 MB at 1080×2392) on the
-    // first frame of the swipe and freed it at the end — the small, regular hitch. The fold
-    // is a scale only, so drawing the page directly costs less than one texture upload.
+    // Write every RenderNode property exactly once with its final value (avoiding the Auto ->
+    // ModulateAlpha double-write on every frame) and hide pages past 98.5% fold so Mali/HWUI
+    // never rasterizes a near-singular scaleX -> 0 matrix.
+    translationX = 0f
+    translationY = 0f
+    rotationX = 0f
+    rotationY = 0f
+    rotationZ = 0f
+    shadowElevation = 0f
+    cameraDistance = 24f * density
     compositingStrategy = PageFxMath.accordionCompositing(fraction, PageFxTuning.legacyOffscreen).toStrategy()
-    if (fraction == 0f) return
+    if (fraction == 0f) {
+        scaleX = 1f
+        scaleY = 1f
+        alpha = 1f
+        transformOrigin = TransformOrigin.Center
+        return
+    }
+    if (fraction >= PageFxMath.ACCORDION_HIDE_THRESHOLD) {
+        scaleX = 1f
+        scaleY = 1f
+        alpha = 0f
+        transformOrigin = TransformOrigin.Center
+        return
+    }
+    alpha = 1f
     if (vertical) {
         transformOrigin = TransformOrigin(0.5f, if (offset < 0f) 1f else 0f)
+        scaleX = 1f
         scaleY = 1f - fraction
     } else {
         transformOrigin = TransformOrigin(if (offset < 0f) 1f else 0f, 0.5f)
         scaleX = 1f - fraction
+        scaleY = 1f
     }
 }
 internal fun GraphicsLayerScope.pageLayer(effect: PageEffect, o: Float) {
@@ -176,6 +197,39 @@ fun GraphicsLayerScope.itemPageLayer(fx: PageFx, cx: Float, cy: Float, w: Float,
     resetLayer()
     val pos = fx.pager.position()
     val o = fx.page - pos
+    val isDrum360 = fx.effect == PageEffect.CYLINDER_3D
+    if (isDrum360) {
+        val e = PageFxMath.bend(pos)
+        if (e <= 0.001f) {
+            if (!PageFxMath.isSettled(o)) { applyTransform(PageFxMath.hidden(o, w)); return }
+            return
+        }
+        if (!PageFxMath.isCylinder3DVisible(o)) { applyTransform(PageFxMath.hidden(o, w)); return }
+        val x = cx + o * w
+        val r = (w * 0.50f) / e
+        val theta = x / r
+        if (abs(theta) > PI.toFloat()) { alpha = 0f; return }
+        val sx = r * sin(theta)
+        val z = r * (cos(theta) - 1f)
+        val d = 2.6f * w
+        val p = d / (d - z)
+        translationX = sx * p - x
+        cameraDistance = 24f * density
+        rotationY = theta * 180f / PI.toFloat()
+        compositingStrategy = CompositingStrategy.ModulateAlpha
+        if (abs(theta) <= PI.toFloat() / 2f) {
+            scaleX = PageFxMath.seamScale(p)
+            scaleY = p
+            alpha = 1f
+        } else {
+            // Back half of the 360° cylinder drum: naturally mirrored via rotationY past ±90°,
+            // perspective-shrunk and softly translucent behind the front icons.
+            scaleX = p
+            scaleY = p
+            alpha = PageFxMath.cylinder3DBackAlpha(theta)
+        }
+        return
+    }
     if (PageFxMath.isOffscreen(o)) { applyTransform(PageFxMath.hidden(o, w)); return }
     if (PageFxMath.isSettled(o)) return
     when (fx.effect) {
@@ -221,4 +275,4 @@ fun GraphicsLayerScope.itemPageLayer(fx: PageFx, cx: Float, cy: Float, w: Float,
     }
 }
 
-fun PageEffect.perItem() = this == PageEffect.CYLINDER || this == PageEffect.WAVE
+fun PageEffect.perItem() = this == PageEffect.CYLINDER || this == PageEffect.CYLINDER_3D || this == PageEffect.WAVE

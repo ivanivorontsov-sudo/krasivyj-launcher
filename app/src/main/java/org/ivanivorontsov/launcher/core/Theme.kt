@@ -10,7 +10,8 @@ import kotlinx.serialization.json.Json
 @Serializable enum class WallpaperStyle(val title: String) {
     SYSTEM("Обои телефона"), AURORA("Сияние"), SOLID("Сплошной цвет"), MESH("Пастельный градиент"), GLASS("Призма"),
     NOTEBOOK("Тетрадь в линейку"), PARCHMENT("Пергамент"), CRT("Фосфорный экран"), SYNTHWAVE("Неоновый город"), PIXEL("8-бит пейзаж"),
-    AQUARIUM("Аквариум"), SPACE("Космос"), WATERCOLOR("Акварель")
+    AQUARIUM("Аквариум"), SPACE("Космос"), WATERCOLOR("Акварель"),
+    LUNAR_STONES("Луна на камнях"), PLANET_STACK("Стопка планет"), COSMIC_SATURN("Сатурн и Нептун")
 }
 @Serializable enum class DockStyle(val title: String) { GLASS("Матовое стекло"), SOLID("Плашка"), FLAT("Без фона"), NONE("Без дока") }
 @Serializable enum class ClockStyle(val title: String) { BIG("Крупные часы"), CARD("Виджет-карточка"), STACKED("Часы столбиком"), TERMINAL("Терминал"), SCRIPT("Рукописные"), NONE("Без часов") }
@@ -43,7 +44,8 @@ import kotlinx.serialization.json.Json
     ZOOM("Масштаб: отдаление"), STACK("Стопка карт"), WAVE("Волна"),
     /** 1.3.9: new page-turn effects (names are serialized by enum name, titles may change freely). */
     CUBE_IN("Куб внутри"), CAROUSEL("Карусель 3D"), TILT("Наклон"), ZOOM_IN("Масштаб: наплыв"), DEPTH("Глубина"),
-    ACCORDION("Аккордеон"), SPIN("Вращение"), FADE("Затухание"), WHEEL("Колесо")
+    ACCORDION("Аккордеон"), SPIN("Вращение"), FADE("Затухание"), WHEEL("Колесо"),
+    CYLINDER_3D("Карусель-цилиндр 360°")
 }
 @Serializable enum class PageIndicator(val title: String) { DOTS("Точки"), LINE("Линия"), NONE("Нет") }
 @Serializable enum class TileFill(val title: String) { ACCENT("Цвет акцента"), ICON_COLOR("Цвет иконки"), TRANSPARENT("Прозрачные (обои внутри плиток)") }
@@ -308,8 +310,18 @@ object Presets {
         iconShape = IconShape.ROUNDED, dockStyle = DockStyle.SOLID, clockStyle = ClockStyle.BIG, motion = Motion.SMOOTH, blur = false,
     )
 
+    val lunar = ThemeSpec(
+        id = "lunar", name = "Лунный баланс",
+        description = "Луна NASA над базальтовыми камнями, мягкий звёздный космос",
+        headingFont = "jura", bodyFont = "inter", clockFont = "jura", clockWeight = 300,
+        accent = 0xFFE6C287, background = 0xFF141320, surface = 0xFF232136, onSurface = 0xFFF4F1FA, onWallpaper = 0xFFF7F4FF,
+        surfaceAlpha = 0.78f, wallpaper = WallpaperStyle.LUNAR_STONES,
+        wallpaperColors = listOf(0xFF141320, 0xFF3A3756, 0xFFE6C287),
+        iconShape = IconShape.SQUIRCLE, dockStyle = DockStyle.GLASS, clockStyle = ClockStyle.BIG, motion = Motion.SPRING,
+    )
+
     val all: List<ThemeSpec> = listOf(cupertino, tiles, tilesGlass, material, minimal, light, glass, pastel, notebook,
-        handwriting, letter, terminal, neon, pixel, aquarium, space)
+        handwriting, letter, terminal, neon, pixel, aquarium, space, lunar)
 
     fun byId(id: String?): ThemeSpec? = all.firstOrNull { it.id == id }
 }

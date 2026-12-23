@@ -1,0 +1,32 @@
+NASA Imagery — Public Domain (United States Government Work)
+https://www.nasa.gov/nasa-brand-center/images-and-media/
+
+The bundled space wallpapers in assets/wallpapers/ are original compositions created for SuperSmart Launcher
+combining Public Domain NASA/GSFC and NASA/JPL-Caltech planetary photographs with procedurally generated
+starry skies and basalt stones (CC0 1.0 Universal):
+
+1. lunar_stones.webp («Луна на камнях»):
+   - Full Moon: NASA / Goddard Space Flight Center (GSFC), Lunar Reconnaissance Orbiter
+     ID: GSFC_20171208_Archive_e001861
+     URL: https://images.nasa.gov/details/GSFC_20171208_Archive_e001861
+     License: Public Domain (NASA)
+   - Sky, stars & dark basalt stones: procedurally generated for SuperSmart (CC0 1.0).
+
+2. planet_stack.webp («Стопка планет»):
+   - Full Moon: NASA / GSFC (ID: GSFC_20171208_Archive_e001861), Public Domain.
+   - Mars: NASA / JPL-Caltech, Global Color Views of Mars (ID: PIA00407)
+     URL: https://images.nasa.gov/details/PIA00407
+     License: Public Domain (NASA/JPL)
+   - Jupiter: NASA / JPL-Caltech, High Resolution Globe of Jupiter (ID: PIA02873)
+     URL: https://images.nasa.gov/details/PIA02873
+     License: Public Domain (NASA/JPL)
+   - Starry sky background: procedurally generated for SuperSmart (CC0 1.0).
+
+3. cosmic_saturn.webp («Сатурн и Нептун»):
+   - Saturn & Titan: NASA / JPL-Caltech / Space Science Institute, Cassini (ID: PIA14922)
+     URL: https://images.nasa.gov/details/PIA14922
+     License: Public Domain (NASA/JPL)
+   - Neptune: NASA / JPL-Caltech, Voyager 2 (ID: PIA01492)
+     URL: https://images.nasa.gov/details/PIA01492
+     License: Public Domain (NASA/JPL)
+   - Starry sky background: procedurally generated for SuperSmart (CC0 1.0).

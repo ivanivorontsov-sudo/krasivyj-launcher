@@ -55,6 +55,10 @@ object StopGuard {
     private lateinit var ctx: Context
     private val _view = MutableStateFlow(StopView())
     val view: StateFlow<StopView> = _view
+    private val _hiddenPackages = MutableStateFlow<Set<String>>(emptySet())
+    /** Only emits when the set of hidden packages actually changes, avoiding 10 s home recompositions. */
+    val hiddenPackages: StateFlow<Set<String>> = _hiddenPackages
+    @Volatile private var cachedProtected: Set<String>? = null
     private val _intercepted = MutableSharedFlow<String>(extraBufferCapacity = 4)
     /** Label of an app that was just sent back home. */
     val intercepted: SharedFlow<String> = _intercepted
@@ -79,7 +83,7 @@ object StopGuard {
                 if (action != Intent.ACTION_SCREEN_OFF) schedule()
             }
         }, f, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
-        io.launch { LauncherApp.instance.apps.apps.collect { publish(); ParentShield.refreshVpnApps() } }
+        io.launch { LauncherApp.instance.apps.apps.collect { refreshProtectedPackages(); publish(); ParentShield.refreshVpnApps() } }
         ParentShield.init(ctx)
         tick(forceUsageRefresh = true); schedule()
     }
@@ -210,6 +214,7 @@ object StopGuard {
         _view.value = StopView(enabled, paused, st.lockReason, st.usedMs,
             if (enabled && s.limitEnabled) Engine.remainingMs(s, st, org.ivanivorontsov.launcher.stop.core.EngineConfig()).coerceAtLeast(0) else null,
             until, hidden)
+        if (_hiddenPackages.value != hidden) _hiddenPackages.value = hidden
         // The system accessibility service remains enabled for other gestures, but it should not
         // receive global window events while Stop Screen is off.
         org.ivanivorontsov.launcher.service.LockService.refreshEventSubscription()
@@ -217,13 +222,17 @@ object StopGuard {
         schedule()
     }
 
-    /** Never hidden: Уют itself, the phone (calls, 112) and SMS apps. */
-    fun protectedPackages(): Set<String> {
+    private fun refreshProtectedPackages() {
         val out = HashSet<String>()
         out += ctx.packageName
         runCatching { ctx.getSystemService(android.telecom.TelecomManager::class.java)?.defaultDialerPackage }.getOrNull()?.let { out += it }
         runCatching { android.provider.Telephony.Sms.getDefaultSmsPackage(ctx) }.getOrNull()?.let { out += it }
-        return out
+        cachedProtected = out
+    }
+
+    /** Never hidden: Уют itself, the phone (calls, 112) and SMS apps. Cached off-main-thread to avoid Binder IPC on ticks. */
+    fun protectedPackages(): Set<String> = cachedProtected ?: setOf(ctx.packageName).also {
+        io.launch { refreshProtectedPackages() }
     }
 
     fun isForbidden(pkg: String?): Boolean = pkg != null && pkg in _view.value.hidden

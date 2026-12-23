@@ -728,7 +728,7 @@ private fun SystemScreen() {
                         val h = maxOf(dm.widthPixels, dm.heightPixels).coerceAtLeast(1)
                         val bmp = spec.customWallpaperPath?.let { path ->
                             Wallpapers.loadPhoto(ctx, Uri.fromFile(File(path)), w, h)
-                        } ?: if (spec.wallpaper != WallpaperStyle.SYSTEM) Wallpapers.render(spec, w, h) else null
+                        } ?: if (spec.wallpaper != WallpaperStyle.SYSTEM) Wallpapers.render(spec, w, h, context = ctx) else null
                         bmp?.let {
                             try { Device.setSystemWallpaper(ctx, it) }
                             finally { if (!it.isRecycled) it.recycle() }

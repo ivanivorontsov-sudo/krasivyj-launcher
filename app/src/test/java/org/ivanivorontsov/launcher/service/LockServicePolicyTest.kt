@@ -72,4 +72,24 @@ class LockServicePolicyTest {
             )
         )
     }
+
+    @Test fun guardScanSkipsContentEventsWhileLauncherIsInForeground() {
+        val onHome = LockServicePolicy.eventTypes(
+            stopEnabled = true,
+            trackForeground = false,
+            guardScan = true,
+            launcherInForeground = true,
+        )
+        assertEquals(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, onHome)
+
+        val inOtherApp = LockServicePolicy.eventTypes(
+            stopEnabled = true,
+            trackForeground = false,
+            guardScan = true,
+            launcherInForeground = false,
+        )
+        assertTrue((inOtherApp and AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) != 0)
+        assertTrue((inOtherApp and AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) != 0)
+        assertTrue((inOtherApp and AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED) != 0)
+    }
 }
