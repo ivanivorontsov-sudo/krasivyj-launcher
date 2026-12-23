@@ -170,6 +170,12 @@ fun rememberWallpaper(spec: ThemeSpec, wPx: Int, hPx: Int, tilePhoto: String?): 
 }
 
 @Composable
+private fun StopBannerHost(ui: UiState) {
+    val stop by org.ivanivorontsov.launcher.stop.StopGuard.view.collectAsStateCompat()
+    StopBanner(ui, stop)
+}
+
+@Composable
 fun LauncherRoot(ui: UiState) {
     val app = LauncherApp.instance
     val spec0 by app.store.theme.collectAsStateCompat()
@@ -236,7 +242,7 @@ fun LauncherRoot(ui: UiState) {
                         scaleY = 1.12f
                         translationX = tx
                         rotationY = sway
-                        cameraDistance = 24f * density
+                        cameraDistance = 24f * this.density
                     }
                 } else Modifier.fillMaxSize()
                 Image(wall.full, null, wallMod, contentScale = ContentScale.Crop)
@@ -381,7 +387,7 @@ fun LauncherRoot(ui: UiState) {
             ReturnWarmUp()
             MenuOverlay(ui)
             DragLayer(ui)
-            StopBanner(ui, stop)
+            StopBannerHost(ui)
             RenameDialog(ui)
             FolderRenameDialog(ui, layout)
             if (ui.widgetPicker) WidgetPicker(toToday = ui.widgetPickerToToday || spec.layout != HomeLayout.GRID, onDismiss = { ui.widgetPicker = false; ui.widgetPickerToToday = false })
