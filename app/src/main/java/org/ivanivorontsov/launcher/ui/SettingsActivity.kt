@@ -855,6 +855,9 @@ private fun HomeScreenSettings() {
             Labeled("Длительность: ${"%.2f".format(cfg.returnDurationMs / 1000f)} с (меньше — быстрее)") {
                 Slider(cfg.returnDurationMs.toFloat(), { v -> store.update { it.copy(returnDurationMs = ((v / 10).toInt() * 10).coerceIn(150, 1000)) } }, valueRange = 150f..1000f)
             }
+            Text("Скорость анимаций интерфейса", style = MaterialTheme.typography.titleSmall)
+            Chips(listOf(0, 1), cfg.uiAnimPace.coerceIn(0, 1), { listOf("Быстро", "Обычно")[it] }) { v -> store.update { it.copy(uiAnimPace = v) } }
+            Info("«Быстро» (по умолчанию): открытие папки, меню, появление после разблокировки, список приложений и доводка страницы после свайпа укладываются примерно в 0,2–0,3 с. «Обычно» — скорость как в 1.4.28. Сами эффекты перелистывания не меняются, а системная настройка «Длительность анимации» по-прежнему учитывается.")
             Text("Ускорить возврат жестом «Домой»", style = MaterialTheme.typography.titleSmall)
             Chips(listOf(0, 1, 2), cfg.gestureReturnSpeed.coerceIn(0, 2), { listOf("Обычная", "Быстрая", "Очень быстрая")[it] }) { v -> store.update { it.copy(gestureReturnSpeed = v) } }
             Info("Только для жеста и кнопки «Домой»; «Обычная» — как было. Быстрая — анимация лаунчера в 1,7 раза короче, очень быстрая — почти в 3 раза, и без ожидания системы перед стартом. Само системное сворачивание окна рисует realme UI — его скорость меняется в Настройках → Для разработчиков → «Длительность анимации перехода».")
@@ -985,6 +988,12 @@ private fun SmoothScreen() {
             Info(if (ignoring) "СуперСмарт исключён из оптимизации батареи ✓" else "Чтобы система не выгружала лаунчер (и он не «перезапускался» при возврате домой), исключите его из оптимизации батареи.")
             if (!ignoring && !BuildConfig.PLAY) Button(onClick = { Device.requestIgnoreBatteryOptimizations(ctx) }) { Text("Не выгружать СуперСмарт") }
             if (Device.oem == Device.Oem.REALME_OPPO_ONEPLUS) {
+                Button(onClick = {
+                    val tries = listOf(
+                        android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", ctx.packageName, null)),
+                    )
+                    for (i in tries) { if (runCatching { ctx.startActivity(i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) break }
+                }) { Text("Открыть настройки приложения (батарея, автозапуск)") }
                 Info("realme / ColorOS: дополнительно откройте «Настройки → Приложения → СуперСмарт → Использование батареи» и разрешите фоновую активность; в «Недавних» потяните карточку СуперСмарта вниз, чтобы закрепить её замком.")
                 Info("На realme UI системная анимация сторонних лаунчеров может начинаться с задержкой или идти на 60 Гц. Добавьте СуперСмарт в список приложений с высокой частотой обновления (Экран → Частота обновления). СуперСмарт дополнительно рисует собственную анимацию после системного перехода.")
             }

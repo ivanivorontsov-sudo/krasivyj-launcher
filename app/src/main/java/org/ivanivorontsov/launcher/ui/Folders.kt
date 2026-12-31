@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -126,13 +127,15 @@ fun FolderOverlay(ui: UiState, layout: ScreenLayout) {
     val appear = remember(id) { Animatable(0f) }
     LaunchedEffect(id) { appear.animateTo(1f, if (ui.animations) MotionSpecs.enter(spec.motion, true) else tween(0)) }
     Box(
-        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f * appear.value.coerceIn(0f, 1f)))
+        // 1.4.29: the dim alpha is read in the draw phase; reading appear.value in composition
+        // recomposed the whole folder (all its icons) on every frame of the opening animation.
+        Modifier.fillMaxSize().drawBehind { drawRect(Color.Black.copy(alpha = 0.35f * appear.value.coerceIn(0f, 1f))) }
             .pointerInput(id) { detectTapGestures { ui.openFolder = null } },
         contentAlignment = Alignment.Center,
     ) {
         Column(
             Modifier.fillMaxWidth(0.88f).heightIn(max = 520.dp)
-                .graphicsLayer { val a = appear.value; alpha = a.coerceIn(0f, 1f); scaleX = 0.86f + 0.14f * a; scaleY = 0.86f + 0.14f * a }
+                .graphicsLayer { val a = appear.value; alpha = a.coerceIn(0f, 1f); scaleX = 0.86f + 0.14f * a; scaleY = 0.86f + 0.14f * a; compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha }
                 .clip(RoundedCornerShape(spec.cornerDp.coerceIn(8, 32).dp))
                 .background(colors.surface.copy(alpha = 0.96f))
                 .pointerInput(Unit) { detectTapGestures { } }

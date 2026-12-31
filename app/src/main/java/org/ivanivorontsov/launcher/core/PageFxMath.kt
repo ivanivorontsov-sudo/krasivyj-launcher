@@ -101,9 +101,92 @@ object PageFxMath {
     fun cylinderDepth(cx: Float, pageOffset: Float, pageW: Float, bend: Float): Float {
         if (bend <= 0.001f || pageW <= 0f) return 0f
         val x = cx + pageOffset * pageW
-        val theta = x * (2f * bend / pageW)
+        // 1.4.29: same radius as cylinderColumn (realme-style «Цилиндр»).
+        val theta = x * bend / (pageW * CYLINDER_RADIUS_FRACTION)
         if (abs(theta) > PI.toFloat()) return -1f
         return cos(theta)
+    }
+
+    /**
+     * 1.4.29: cylinder depth (−1..1) → translationZ in px. Positive Z moves a layer towards the camera,
+     * so the front columns (depth ≈ 1) draw above the back ones (depth < 0) of the 360° drum.
+     */
+    const val CYLINDER_DEPTH_Z_PX = 24f
+
+    /**
+     * 1.4.29 realme-style «Цилиндр». One icon column = one flat card on a vertical cylinder.
+     * All values are floats derived from the continuous pager position (no rounding).
+     */
+    data class CylinderColumn(
+        val visible: Boolean,
+        val translationX: Float = 0f,
+        val rotationY: Float = 0f,
+        val scaleX: Float = 1f,
+        val scaleY: Float = 1f,
+        val alpha: Float = 1f,
+        val depth: Float = 0f,
+        val back: Boolean = false,
+    )
+
+    /** Cylinder radius at full bend, as a fraction of the page width (screen edge ≈ 80°). */
+    const val CYLINDER_RADIUS_FRACTION = 0.358f
+    /** Viewer distance in front of the cylinder surface, in page widths. */
+    const val CYLINDER_VIEWER_FRACTION = 1.6f
+
+    /**
+     * Bend amount for «Цилиндр»: 0 on a settled page, 1 from a quarter of the swipe on.
+     * Continuous and symmetric for both directions.
+     */
+    fun cylinderBend(pos: Float): Float = bend(pos)
+
+    /**
+     * Transform of the column whose centre is [cx] (relative to its page centre) on the page at
+     * signed offset [o] = page − position.
+     *
+     * Geometry: the un-bent strip position x = cx + o·w is the arc length on the cylinder,
+     * θ = x / r. The card is rotated by θ around its vertical axis, its centre goes to
+     * r·sin θ, and the perspective divide uses the depth r·(cos θ − 1) (≤ 0, away from the viewer).
+     * The horizontal foreshortening cos θ comes from rotationY itself, so scaleX only carries the
+     * perspective factor; the old code also used a camera 9× farther than the default, which made
+     * the rotation look almost orthographic only in depth, while the back side was hidden.
+     */
+    fun cylinderColumn(cx: Float, o: Float, w: Float, bend: Float): CylinderColumn {
+        if (w <= 0f) return CylinderColumn(true)
+        if (bend <= 0.001f) {
+            return if (isSettled(o)) CylinderColumn(true) else CylinderColumn(false, alpha = 0f)
+        }
+        if (abs(o) >= 2.2f) return CylinderColumn(false, alpha = 0f)
+        val x = cx + o * w
+        val r = (w * CYLINDER_RADIUS_FRACTION) / bend
+        val theta = x / r
+        val at = abs(theta)
+        if (at >= PI.toFloat() * 0.97f) return CylinderColumn(false, alpha = 0f)
+        val sx = r * kotlin.math.sin(theta)
+        val z = r * (cos(theta) - 1f)
+        val d = CYLINDER_VIEWER_FRACTION * w
+        val p = d / (d - z)
+        val back = at > PI.toFloat() / 2f
+        val half = PI.toFloat() / 2f
+        val alpha = if (!back) {
+            // Front: full opacity until ~55°, then fades towards the silhouette at 90°.
+            val t = ((at - 0.96f) / (half - 0.96f)).coerceIn(0f, 1f)
+            1f - 0.45f * t * t
+        } else {
+            // Back: 50 % just behind the edge, down to ~30 % at the far side.
+            val t = ((at - half) / (PI.toFloat() * 0.97f - half)).coerceIn(0f, 1f)
+            0.50f - 0.20f * t
+        }
+        val seam = 1.02f
+        return CylinderColumn(
+            visible = true,
+            translationX = sx * p - x,
+            rotationY = theta * 180f / PI.toFloat(),
+            scaleX = p * seam,
+            scaleY = p,
+            alpha = alpha,
+            depth = cos(theta),
+            back = back,
+        )
     }
 
     /** Slight horizontal scale so neighbouring columns overlap by ~2% and hide 1 px seams. */

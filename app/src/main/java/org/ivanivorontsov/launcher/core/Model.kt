@@ -87,6 +87,8 @@ data class LauncherConfig(
     val returnDurationMs: Int = 300,
     /** 1.4.3: «Ускорить возврат жестом Домой»: 0 обычная (как раньше), 1 быстрая, 2 очень быстрая. Only the gesture/Home path. */
     val gestureReturnSpeed: Int = 0,
+    /** 1.4.29: «Скорость анимаций интерфейса»: 0 — быстро (по умолчанию), 1 — обычно (как в 1.4.28). */
+    val uiAnimPace: Int = 0,
     /** 1.3.7: «Эффект на значке после возврата домой» (plays after the system close animation). */
     val homeIconFx: IconFx = IconFx.RINGS,
     /** 1.3.7: diagnostics — «Счётчик кадров» overlay and «упрощённый дом» switches (each disables one suspect). */
@@ -158,6 +160,7 @@ data class LauncherConfig(
         animSpeed = animSpeed.coerceIn(0.4f, 2f),
         returnDurationMs = returnDurationMs.coerceIn(150, 1000),
         gestureReturnSpeed = gestureReturnSpeed.coerceIn(0, 2),
+        uiAnimPace = uiAnimPace.coerceIn(0, 1),
         clockZoneCount = clockZoneCount.coerceIn(1, 3),
         digitSizeSp = digitSizeSp.coerceIn(24, 200),
         digitAlpha = digitAlpha.coerceIn(0.15f, 1f),
@@ -216,7 +219,7 @@ object ConfigCodec {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false; coerceInputValues = true }
     private val animationKeys = setOf(
         "pageEffects", "homeAnim", "backAnim", "unlockAnim", "homeIconFx",
-        "animSpeed", "returnDurationMs", "gestureReturnSpeed",
+        "animSpeed", "returnDurationMs", "gestureReturnSpeed", "uiAnimPace",
     )
     private val layoutKeys = setOf(
         "base", "layouts", "home", "dock", "tiles", "minimalFavorites", "hidden",

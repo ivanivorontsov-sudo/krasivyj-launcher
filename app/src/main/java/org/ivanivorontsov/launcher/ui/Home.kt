@@ -304,6 +304,10 @@ fun LauncherRoot(ui: UiState) {
                 else ui.enter.snapTo(1f)
             }
             val homeModifier = Modifier.fillMaxSize().graphicsLayer {
+                // 1.4.29: alpha < 1 with Auto drew the whole home screen into a temporary full-screen
+                // buffer on every frame of the unlock / drawer / return fade. ModulateAlpha applies the
+                // alpha per draw instead; at alpha 1 it is identical to Auto, and it never changes.
+                compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
                 val p = ui.drawer.progress
                 val e = ui.enter.value.coerceIn(0f, 1f)
                 // 1.2: while an app folds back into its icon, the grid zooms in from 94 % (like Pixel).
@@ -584,7 +588,7 @@ fun GridHome(ui: UiState, layout: ScreenLayout, byKey: Map<String, AppInfo>, wal
         val effect = LocalPageEffect.current
         val fling = androidx.compose.foundation.pager.PagerDefaults.flingBehavior(
             state = pager,
-            snapAnimationSpec = androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 420f, visibilityThreshold = 0.5f),
+            snapAnimationSpec = androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = org.ivanivorontsov.launcher.core.MotionPace.pagerSnapStiffness(), visibilityThreshold = 0.5f),
         )
         val pageCountShown = minOf(pager.pageCount, pages.size + t + if (ui.drag.item != null) 1 else 0)
         val pageBody: @Composable (Int) -> Unit = { page ->
@@ -608,7 +612,7 @@ fun GridHome(ui: UiState, layout: ScreenLayout, byKey: Map<String, AppInfo>, wal
                         PageDots(pager, pageCountShown, vertical = true)
                     }
                 } else {
-                    val beyondPages = if (effect == org.ivanivorontsov.launcher.core.PageEffect.CYLINDER_3D) 2 else 1
+                    val beyondPages = if (effect == org.ivanivorontsov.launcher.core.PageEffect.CYLINDER_3D || effect == org.ivanivorontsov.launcher.core.PageEffect.CYLINDER) 2 else 1
                     HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth().clipToBounds(), flingBehavior = fling, beyondViewportPageCount = beyondPages, key = { it }) { pageBody(it) }
                     PageDots(pager, pageCountShown)
                 }
@@ -671,23 +675,18 @@ private fun AppPage(ui: UiState, items: List<Placed>, layout: ScreenLayout, byKe
                     else {
                         // Column centre relative to the page centre: the cylinder/wave bends each column separately.
                         val cx = insetPx + pl.col * cw + bw / 2f - pageW / 2f
-                        val pos = fx.pager.position()
                         val isCylinder = fx.effect == org.ivanivorontsov.launcher.core.PageEffect.CYLINDER ||
                             fx.effect == org.ivanivorontsov.launcher.core.PageEffect.CYLINDER_3D
-                        val bend = if (isCylinder) {
-                            org.ivanivorontsov.launcher.core.PageFxMath.bend(pos)
-                        } else 0f
-                        // At rest, place without a layer so leftover 3D transforms cannot stick
-                        // and HWUI does not keep per-icon offscreen buffers.
-                        if (bend <= 0.001f && !isCylinder) {
+                        // 1.4.29: the scroll position used to be read here, in the placement phase, so every
+                        // frame of a cylinder / wave swipe re-placed the whole page at 144 Hz, and each column
+                        // switched between place() and placeWithLayer() when the bend started or ended (a layer
+                        // was created and destroyed twice per swipe — a visible pop). Now the position is read
+                        // only inside the layer block (draw phase), and every item keeps one layer whose
+                        // properties itemPageLayer resets to identity at rest.
+                        if (!isCylinder) {
                             p.placeWithLayer(x, y) { itemPageLayer(fx, cx, 0f, pageW, c.maxHeight.toFloat()) }
-                        } else if (bend <= 0.001f) {
-                            p.place(x, y)
                         } else {
-                            val depthOrder = org.ivanivorontsov.launcher.core.PageFxMath.cylinderDepth(
-                                cx, fx.page - pos, pageW, bend,
-                            )
-                            p.placeWithLayer(x, y, zIndex = depthOrder) {
+                            p.placeWithLayer(x, y) {
                                 itemPageLayer(fx, cx, 0f, pageW, c.maxHeight.toFloat())
                             }
                         }
@@ -855,7 +854,7 @@ fun MinimalHome(ui: UiState, layout: ScreenLayout, byKey: Map<String, AppInfo>, 
     }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val landscape = maxWidth > maxHeight
-        val fling = androidx.compose.foundation.pager.PagerDefaults.flingBehavior(state = pager, snapAnimationSpec = androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = 420f, visibilityThreshold = 0.5f))
+        val fling = androidx.compose.foundation.pager.PagerDefaults.flingBehavior(state = pager, snapAnimationSpec = androidx.compose.animation.core.spring(dampingRatio = 1f, stiffness = org.ivanivorontsov.launcher.core.MotionPace.pagerSnapStiffness(), visibilityThreshold = 0.5f))
         CompositionLocalProvider(LocalVerticalPages provides landscape) {
             if (landscape) VerticalPager(pager, Modifier.fillMaxSize().clipToBounds(), flingBehavior = fling, beyondViewportPageCount = 1) { pageBody(it) }
             else HorizontalPager(pager, Modifier.fillMaxSize().clipToBounds(), flingBehavior = fling, beyondViewportPageCount = 1) { pageBody(it) }
@@ -893,7 +892,8 @@ fun MenuOverlay(ui: UiState) {
     val anim = LocalAnimations.current
     val appear = remember(m) { Animatable(0f) }
     LaunchedEffect(m) { appear.animateTo(1f, MotionSpecs.enter(spec.motion, anim)) }
-    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f * appear.value.coerceIn(0f, 1f)))
+    // 1.4.29: dim alpha read in the draw phase (no recomposition of the menu on every animation frame).
+    Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black.copy(alpha = 0.25f * appear.value.coerceIn(0f, 1f))) }
         .pointerInput(m) { detectTapGestures { ui.menu = null } }) {
         val radius = if (spec.motion == Motion.TURNSTILE) 0.dp else (spec.cornerDp.coerceAtMost(26)).dp
         Layout(content = {

@@ -281,4 +281,55 @@ class PageFxMathTest {
     @Test fun accordionHideThresholdIsCloseToFullFold() {
         assertTrue(PageFxMath.ACCORDION_HIDE_THRESHOLD in 0.97f..0.995f)
     }
+
+    // 1.4.29 realme-style «Цилиндр»
+    @Test fun cylinderIsFlatAndIdentityAtRest() {
+        val c = PageFxMath.cylinderColumn(-400f, 0f, 1000f, 0f)
+        assertTrue(c.visible)
+        assertEquals(0f, c.translationX, 0f)
+        assertEquals(0f, c.rotationY, 0f)
+        assertEquals(1f, c.alpha, 0f)
+        assertFalse(PageFxMath.cylinderColumn(0f, 1f, 1000f, 0f).visible)
+    }
+
+    @Test fun cylinderEdgeColumnsTurnAndForeshorten() {
+        val mid = PageFxMath.cylinderColumn(0f, 0.5f, 1000f, 1f)
+        val edge = PageFxMath.cylinderColumn(380f, 0.5f, 1000f, 1f)
+        assertTrue(mid.visible && edge.visible)
+        assertTrue("edge turns more: ${edge.rotationY} vs ${mid.rotationY}", kotlin.math.abs(edge.rotationY) > kotlin.math.abs(mid.rotationY) + 30f)
+        assertTrue("edge is farther", edge.depth < mid.depth)
+        assertTrue("edge fades", edge.alpha < mid.alpha || edge.back)
+    }
+
+    @Test fun cylinderShowsMirroredTranslucentBackSide() {
+        // Next page's column on the far side of the drum.
+        val back = PageFxMath.cylinderColumn(380f, 0.5f, 1000f, 1f)
+        assertTrue(back.visible)
+        assertTrue(back.back)
+        assertTrue("mirrored by rotation past 90°, rot=${back.rotationY}", kotlin.math.abs(back.rotationY) > 90f)
+        assertTrue("back alpha ${back.alpha}", back.alpha in 0.29f..0.51f)
+        assertTrue(back.depth < 0f)
+    }
+
+    @Test fun cylinderMotionIsContinuousInScrollPosition() {
+        var prev = PageFxMath.cylinderColumn(-125f, 0.2f, 1000f, PageFxMath.cylinderBend(0.2f))
+        var p = 0.2f
+        while (p < 0.8f) {
+            p += 0.002f
+            val cur = PageFxMath.cylinderColumn(-125f, 0.2f - (p - 0.2f), 1000f, PageFxMath.cylinderBend(p))
+            if (prev.visible && cur.visible) {
+                assertTrue("jump at $p", kotlin.math.abs(cur.translationX - prev.translationX) < 12f)
+                assertTrue("rotation jump at $p", kotlin.math.abs(cur.rotationY - prev.rotationY) < 3f)
+            }
+            prev = cur
+        }
+    }
+
+    @Test fun fastPaceUsesShorterMotion() {
+        org.ivanivorontsov.launcher.core.MotionPace.apply(0)
+        assertTrue(org.ivanivorontsov.launcher.core.MotionPace.pagerSnapStiffness() > 420f)
+        org.ivanivorontsov.launcher.core.MotionPace.apply(1)
+        assertEquals(420f, org.ivanivorontsov.launcher.core.MotionPace.pagerSnapStiffness(), 0f)
+        org.ivanivorontsov.launcher.core.MotionPace.apply(0)
+    }
 }

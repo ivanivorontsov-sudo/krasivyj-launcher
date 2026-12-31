@@ -230,34 +230,30 @@ fun GraphicsLayerScope.itemPageLayer(fx: PageFx, cx: Float, cy: Float, w: Float,
         }
         return
     }
-    if (PageFxMath.isOffscreen(o)) { applyTransform(PageFxMath.hidden(o, w)); return }
+    if (fx.effect != PageEffect.CYLINDER && PageFxMath.isOffscreen(o)) { applyTransform(PageFxMath.hidden(o, w)); return }
     if (PageFxMath.isSettled(o)) return
     when (fx.effect) {
         PageEffect.CYLINDER -> {
-            val e = PageFxMath.bend(pos)
-            if (e <= 0.001f) return
-            val x = cx + o * w                           // screen x relative to the viewport centre
-            // Fully bent: the front half of the drum is one screen wide (radius = half the width), so a page
-            // covers ~115° — its columns curve away at the edges and the next page shows on the back, mirrored.
-            val r = (w / 2f) / e
-            val theta = x / r
-            if (abs(theta) > PI.toFloat()) { alpha = 0f; return }
-            val sx = r * sin(theta)
-            val z = r * (cos(theta) - 1f)                // ≤ 0: away from the viewer
-            val d = 2.4f * w
-            val p = d / (d - z)                          // perspective
-            translationX = sx * p - x
-            val deg = theta * 180f / PI.toFloat()
-            cameraDistance = 24f * density
-            if (abs(theta) <= PI.toFloat() / 2f) {
-                val s = PageFxMath.seamScale(p)
-                scaleX = s; scaleY = p
-                rotationY = deg
-            } else {
-                // 1.3.4: back faces are no longer drawn — they landed behind the current page's icons and
-                // showed up as doubled, ghosted labels.
+            // 1.4.29: realme-style cylinder — see PageFxMath.cylinderColumn. Front columns turn and
+            // foreshorten, the neighbouring page's columns appear on the back, mirrored (rotationY past
+            // ±90°) and translucent. Everything is a float function of the pager position.
+            val e = PageFxMath.cylinderBend(pos)
+            val col = PageFxMath.cylinderColumn(cx, o, w, e)
+            if (!col.visible) {
                 alpha = 0f
+                if (!PageFxMath.isSettled(o)) translationX = if (o > 0f) w else -w
+                return
             }
+            if (e <= 0.001f) return
+            translationX = col.translationX
+            rotationY = col.rotationY
+            scaleX = col.scaleX
+            scaleY = col.scaleY
+            alpha = col.alpha
+            // Default camera (8): the platform perspective for this rotation, not 24·density (≈ 9× farther),
+            // which flattened the depth cue.
+            cameraDistance = 8f
+            compositingStrategy = CompositingStrategy.ModulateAlpha
         }
         PageEffect.WAVE -> {
             val e = PageFxMath.bend(pos)

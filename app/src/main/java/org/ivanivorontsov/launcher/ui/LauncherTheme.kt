@@ -84,12 +84,16 @@ object MotionSpecs {
     val turnstileEase: Easing = CubicBezierEasing(0.1f, 0.9f, 0.2f, 1f)   // fast-out exponential feel
     val stepEase = Easing { f -> (kotlin.math.floor(f * 6f) / 6f).coerceAtMost(1f) }
 
+    private val fast get() = org.ivanivorontsov.launcher.core.MotionPace.fast
+
     fun <T> enter(m: Motion, animations: Boolean): AnimationSpec<T> = if (!animations) snap() else when (m) {
-        Motion.SPRING -> spring(dampingRatio = 0.86f, stiffness = 300f)   // ≈ 0.45 s critically-damped-ish spring
-        Motion.SMOOTH -> tween(420, easing = FastOutSlowInEasing)
-        Motion.TURNSTILE -> tween(320, easing = turnstileEase)
-        Motion.SNAPPY -> tween(170, easing = LinearOutSlowInEasing)
-        Motion.PIXEL_STEP -> tween(300, easing = stepEase)
+        // 1.4.29: «Быстро» (default) keeps each theme's motion character but lands in ≈ 200–280 ms
+        // (Material 3 medium1–medium2); «Обычно» restores the 1.4.28 timings.
+        Motion.SPRING -> if (fast) spring(dampingRatio = 0.9f, stiffness = 1100f) else spring(dampingRatio = 0.86f, stiffness = 300f)
+        Motion.SMOOTH -> tween(if (fast) 260 else 420, easing = FastOutSlowInEasing)
+        Motion.TURNSTILE -> tween(if (fast) 240 else 320, easing = turnstileEase)
+        Motion.SNAPPY -> tween(if (fast) 150 else 170, easing = LinearOutSlowInEasing)
+        Motion.PIXEL_STEP -> tween(if (fast) 220 else 300, easing = stepEase)
     }
 
     fun <T> press(m: Motion, animations: Boolean): AnimationSpec<T> = if (!animations) snap() else when (m) {

@@ -106,7 +106,11 @@ fun DrawerLayer(ui: UiState, apps: List<AppInfo>, config: LauncherConfig, wall: 
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val drawer = ui.drawer
-    val scrollerEnabled = DrawerOpen.scrollerEnabled(drawer.progress)
+    // 1.4.29: derivedStateOf — the drawer used to recompose on every frame of its open/close animation
+    // because this flag was read directly in composition. Now it recomposes only when the flag flips.
+    val scrollerEnabled by remember(drawer) {
+        androidx.compose.runtime.derivedStateOf { DrawerOpen.scrollerEnabled(drawer.progress) }
+    }
     LaunchedEffect(Unit) {
         snapshotFlow { drawer.progress >= 0.999f }.distinctUntilChanged().collect { open ->
             if (open) {
@@ -144,6 +148,8 @@ fun DrawerLayer(ui: UiState, apps: List<AppInfo>, config: LauncherConfig, wall: 
         val p = drawer.progress
         translationY = (1f - p) * size.height
         alpha = (p * 1.6f).coerceAtMost(1f)
+        // 1.4.29: no temporary full-screen offscreen buffer while the drawer fades in/out.
+        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
     }) {
         // Background: frosted copy of the theme wallpaper (no per-frame blur) or a translucent surface.
         if (spec.blur && wall != null && !wall.tall) {

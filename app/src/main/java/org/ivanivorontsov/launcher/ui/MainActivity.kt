@@ -131,10 +131,10 @@ class MainActivity : ComponentActivity(), LauncherActions, WidgetBinder {
             ui.enter.snapTo(0f)
             when (style) {
                 org.ivanivorontsov.launcher.core.UnlockAnim.SPRING ->
-                    ui.enter.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = 380f, visibilityThreshold = 0.001f))
+                    ui.enter.animateTo(1f, spring(dampingRatio = 0.6f, stiffness = if (org.ivanivorontsov.launcher.core.MotionPace.fast) 800f else 380f, visibilityThreshold = 0.001f))
                 org.ivanivorontsov.launcher.core.UnlockAnim.WAVE, org.ivanivorontsov.launcher.core.UnlockAnim.STAGGER ->
-                    ui.enter.animateTo(1f, tween(520, easing = androidx.compose.animation.core.LinearEasing))
-                else -> ui.enter.animateTo(1f, tween(300, easing = MotionSpecs.fastOut))
+                    ui.enter.animateTo(1f, tween(org.ivanivorontsov.launcher.core.MotionPace.unlockWaveMs(), easing = androidx.compose.animation.core.LinearEasing))
+                else -> ui.enter.animateTo(1f, tween(org.ivanivorontsov.launcher.core.MotionPace.unlockMs(), easing = MotionSpecs.fastOut))
             }
             ui.unlockStyle = null
         }
@@ -181,6 +181,7 @@ class MainActivity : ComponentActivity(), LauncherActions, WidgetBinder {
         // Animations need a MonotonicFrameClock: AndroidUiDispatcher.Main carries the Choreographer-backed one.
         ui = UiState(kotlinx.coroutines.CoroutineScope(lifecycleScope.coroutineContext + androidx.compose.ui.platform.AndroidUiDispatcher.Main))
         ui.actions = this
+        android.util.Log.i("SuperSmartTiming", "onCreate t=" + android.os.SystemClock.uptimeMillis() + " saved=" + (savedInstanceState != null))
         ui.animations = Device.animationsEnabled()
         setContent {
             CompositionLocalProvider(LocalActions provides this) { LauncherRoot(ui) }
@@ -209,7 +210,7 @@ class MainActivity : ComponentActivity(), LauncherActions, WidgetBinder {
                 WallpaperApplier.onTheme(this@MainActivity, t)
             }
         }
-        lifecycleScope.launch { app.store.config.collect { app.icons.iconPack = it.iconPack; applyRefreshRate(it.highRefreshRate) } }
+        lifecycleScope.launch { app.store.config.collect { app.icons.iconPack = it.iconPack; org.ivanivorontsov.launcher.core.MotionPace.apply(it.uiAnimPace); applyRefreshRate(it.highRefreshRate) } }
         // Cross-window blur behind the drawer when the phone wallpaper is visible (Android 12+, if the device supports it).
         if (Build.VERSION.SDK_INT >= 31) lifecycleScope.launch {
             combine(snapshotFlow { ui.drawer.progress > 0.5f }, app.store.theme) { open, t -> open && t.blur && t.wallpaper == org.ivanivorontsov.launcher.core.WallpaperStyle.SYSTEM && t.customWallpaperPath == null }
@@ -232,6 +233,7 @@ class MainActivity : ComponentActivity(), LauncherActions, WidgetBinder {
 
     override fun onStart() {
         super.onStart()
+        android.util.Log.i("SuperSmartTiming", "onStart t=" + android.os.SystemClock.uptimeMillis() + " launchedApp=" + ui.launchedApp + " returning=" + (ui.returning != null) + " enter=" + ui.enter.value)
         // 1.3.7: coming back from an app, widget updates would land during the system close animation.
         if (app.store.config.value.diagNoWidgets) {}
         // 1.3.9: startListening makes the system re-send every widget's RemoteViews, which are re-applied
@@ -289,6 +291,7 @@ class MainActivity : ComponentActivity(), LauncherActions, WidgetBinder {
         super.onResume()
         LockService.onLauncherForegroundChanged(true)
         resumeUptime = SystemClock.uptimeMillis()
+        android.util.Log.i("SuperSmartTiming", "onResume t=" + resumeUptime + " homeIntent=" + homeIntentSinceStop + " launchedApp=" + ui.launchedApp + " returning=" + (ui.returning != null) + " enter=" + ui.enter.value)
         stoppedByScreenOff = false
         // No secure lock screen (or USER_PRESENT missed by the OEM): play on resume / focus.
         if (unlockArmed) window.decorView.post { playUnlock() }
@@ -412,10 +415,10 @@ class MainActivity : ComponentActivity(), LauncherActions, WidgetBinder {
      * All progress is frame-clock based, not frame-count based, so 144 Hz gets every available frame.
      */
     private fun waitForFocus(): Boolean {
-        val cfg = app.store.config.value
-        // 1.4.3: in the faster gesture modes the flight starts right away instead of waiting up to 900 ms for focus.
-        if (cfg.gestureReturnSpeed > 0) return false
-        return homeIntentSinceStop && cfg.homeAnim != org.ivanivorontsov.launcher.core.HomeAnim.SYSTEM && ui.returning != null && !window.decorView.hasWindowFocus()
+        // 1.4.29: never hold the flight for the focus callback. On ColorOS the Home-gesture window can get
+        // focus late; the grid stayed pre-shrunk and the return card hidden for up to 900 ms, which read as
+        // a ~1 s hang before the desktop appeared. The flight now starts on resume (50 / 180 ms fallbacks).
+        return false
     }
 
     private fun beginReturnFlight(force: Boolean = false) {
@@ -551,6 +554,7 @@ class MainActivity : ComponentActivity(), LauncherActions, WidgetBinder {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        android.util.Log.i("SuperSmartTiming", "onNewIntent t=" + android.os.SystemClock.uptimeMillis() + " action=" + intent.action + " home=" + intent.hasCategory(Intent.CATEGORY_HOME))
         if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_HOME)) {
             homeIntentSinceStop = true
             // Ask for 144 Hz before the system starts compositing this window.

@@ -45,7 +45,7 @@ class DrawerController(private val scope: CoroutineScope) {
         job?.cancel()
         if (!animationsEnabled) { progress = target; return }
         job = scope.launch {
-            animate(progress, target, velocity, spring(dampingRatio = 0.92f, stiffness = 420f)) { v, _ -> progress = v.coerceIn(0f, 1f) }
+            animate(progress, target, velocity, spring(dampingRatio = 0.92f, stiffness = org.ivanivorontsov.launcher.core.MotionPace.drawerStiffness())) { v, _ -> progress = v.coerceIn(0f, 1f) }
         }
     }
 }
@@ -72,7 +72,11 @@ class UiState(val scope: CoroutineScope) {
      */
     var hasAnimatedIn by mutableStateOf(false)
     /** 0 = icons not yet presented, 1 = settled. Stays at 1 after [hasAnimatedIn]. */
-    val enter = Animatable(0f)
+    // 1.4.29: starts settled (1). A new UiState means the activity was (re)created — cold start, or
+    // realme/ColorOS killed the background launcher. Starting at 0 drew bare wallpaper and then faded
+    // the icons in (spring ≈ 0.45 s) right after the system's Home transition. The unlock animation
+    // still hides the grid itself (armUnlock / playUnlock) while the screen is off.
+    val enter = Animatable(1f)
     var widgetEdit by mutableStateOf(false)
     /** 1.3.9: home-page widget currently in edit mode (frame with resize handles), or null. */
     var homeWidgetEdit by mutableStateOf<String?>(null)
